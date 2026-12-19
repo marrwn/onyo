@@ -1,27 +1,28 @@
-//! Milestone 1+2: the Figma layout with a working local timer.
+//! Milestones 1-3B: Figma layout, working timer, settings file, theme presets.
 //!
 //! NOTE: written against the gpui-kit 1.x README example. GPUI's API moves
 //! fast; if something doesn't compile, the fix is usually a small signature
-//! change. Compare with the `hello_world` example in the gpui-kit repo.
+//! change.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, LoadOutcome, PhaseEnd, Settings, Timer};
+use studyroom_core::{format_mm_ss, LoadOutcome, Palette, PhaseEnd, Settings, Timer};
 
 /// Where the settings file lives: the OS config directory.
 /// Linux: ~/.config/studyroom/settings.toml
-fn settings_path() -> Option<std::path::PathBuf> {
+fn settings_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "studyroom")
         .map(|dirs| dirs.config_dir().join("settings.toml"))
 }
 
 struct TimerView {
-    /// Step B will read colors, font and background from here.
-    #[allow(dead_code)]
     settings: Settings,
+    settings_path: Option<PathBuf>,
+    /// Resolved from settings.appearance (preset + overrides).
+    palette: Palette,
     timer: Timer,
     /// Clock epoch: the timer takes "time since app start" as `Duration`.
     epoch: Instant,
@@ -43,13 +44,14 @@ impl TimerView {
         })
         .detach();
 
-        let settings = match settings_path() {
+        let path = settings_path();
+        let settings = match &path {
             Some(path) => {
-                let (settings, outcome) = Settings::load(&path);
+                let (settings, outcome) = Settings::load(path);
                 println!("settings: {:?} ({})", outcome, path.display());
                 if outcome == LoadOutcome::Missing {
                     // First run: write the defaults so the file exists to edit.
-                    if let Err(e) = settings.save(&path) {
+                    if let Err(e) = settings.save(path) {
                         eprintln!("could not save settings: {e}");
                     }
                 }
@@ -59,8 +61,10 @@ impl TimerView {
         };
 
         Self {
+            palette: Palette::resolve(&settings.appearance),
             timer: Timer::new(settings.timer.to_config()),
             settings,
+            settings_path: path,
             epoch: Instant::now(),
             shown: String::new(),
         }
@@ -87,6 +91,19 @@ impl TimerView {
         // Milestone 4: write focus phases to the local SQLite sessions table.
         println!("phase ended: {:?}", end);
     }
+
+    /// Temporary dev control until the settings screen exists.
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = self.settings.appearance.theme.next();
+        self.settings.appearance.theme = next;
+        self.palette = Palette::resolve(&self.settings.appearance);
+        if let Some(path) = &self.settings_path {
+            if let Err(e) = self.settings.save(path) {
+                eprintln!("could not save settings: {e}");
+            }
+        }
+        cx.notify();
+    }
 }
 
 impl Render for TimerView {
@@ -95,19 +112,20 @@ impl Render for TimerView {
         let label = format_mm_ss(self.timer.remaining(now));
         self.shown = label.clone();
 
+        let p = self.palette;
         let running = self.timer.is_running();
         let phase = self.timer.phase().label();
+        let theme_label = format!("Theme: {}", self.settings.appearance.theme.label());
 
-        // Outer shell: dark background, slim side rail + main panel.
         div()
             .flex()
             .size_full()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xffffff))
-            .child(side_rail())
+            .bg(rgb(p.window_bg))
+            .text_color(rgb(p.text))
+            .child(side_rail(p))
             .child(
-                // Main panel. The wallpaper (milestone 3) will go behind the
-                // children; for now it's a flat color with the gold border.
+                // Main panel. The wallpaper (step D) will go behind the
+                // children; for now it's the preset's surface color.
                 div()
                     .relative()
                     .flex()
@@ -116,12 +134,17 @@ impl Render for TimerView {
                     .m_2()
                     .rounded_xl()
                     .border_4()
-                    .border_color(rgb(0x5c4a1e))
-                    .bg(rgb(0x3a2f1e))
+                    .border_color(rgb(p.panel_border))
+                    .bg(rgb(p.surface))
                     .items_center()
                     .justify_center()
                     .gap_4()
-                    .child(div().text_size(px(14.)).child(phase))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(p.muted_text))
+                            .child(phase),
+                    )
                     .child(
                         div()
                             .text_size(px(120.))
@@ -133,23 +156,36 @@ impl Render for TimerView {
                             .flex()
                             .gap_3()
                             .child(
-                                Button::new("toggle")
-                                    .primary()
-                                    .label(if running { "Pause" } else { "Start" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                pill(
+                                    "toggle",
+                                    if running { "Pause" } else { "Start" },
+                                    rgb(p.accent),
+                                    rgb(p.on_accent()),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         let now = this.now();
                                         this.timer.toggle(now);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
-                            .child(Button::new("skip").label("Skip").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let now = this.now();
-                                    let end = this.timer.skip(now);
-                                    this.on_phase_end(end);
-                                    cx.notify();
-                                },
-                            ))),
+                            .child(
+                                pill("skip", "Skip", rgba(0x00000040), rgb(p.text)).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let now = this.now();
+                                        let end = this.timer.skip(now);
+                                        this.on_phase_end(end);
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                pill("theme", &theme_label, rgba(0x00000040), rgb(p.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cycle_theme(cx);
+                                    })),
+                            ),
                     )
                     // Bottom-left: avatar roster placeholder (solo for now).
                     .child(
@@ -171,7 +207,8 @@ impl Render for TimerView {
                             .w(px(240.))
                             .h(px(72.))
                             .rounded_lg()
-                            .bg(rgb(0x00000066))
+                            .bg(rgba(0x00000066))
+                            .text_color(rgb(p.muted_text))
                             .p_2()
                             .child("Music (milestone 8)"),
                     ),
@@ -179,7 +216,21 @@ impl Render for TimerView {
     }
 }
 
-fn side_rail() -> impl IntoElement {
+/// A themed button. Attach `.on_click(...)` at the call site.
+fn pill(id: &'static str, label: &str, bg: Rgba, fg: Rgba) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_4()
+        .py_2()
+        .rounded_lg()
+        .bg(bg)
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .child(label.to_string())
+}
+
+fn side_rail(p: Palette) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -188,7 +239,8 @@ fn side_rail() -> impl IntoElement {
         .items_center()
         .gap_4()
         .py_4()
-        .bg(rgb(0x111111))
+        .bg(rgb(p.rail_bg))
+        .text_color(rgb(p.muted_text))
         .child("Home")
         .child("Friends")
 }
