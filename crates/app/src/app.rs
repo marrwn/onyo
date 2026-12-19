@@ -25,13 +25,14 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
         // Re-render (sidebar width, colors) whenever settings change.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
 
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
-        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
+        // The settings page owns text inputs, which need a window to exist.
+        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), window, cx));
 
         Self {
             settings,

@@ -37,8 +37,9 @@ Platform prerequisites for GPUI: see https://gpui-kit.com/docs/getting-started
 ## Settings file
 
 Created on first run in the OS config directory (Linux:
-`~/.config/studyroom/settings.toml`). Edit it by hand to change timer lengths
-while there is no settings screen. A broken file is moved to
+`~/.config/studyroom/settings.toml`). The Settings page edits every key (timer
+lengths, theme, font, colors, wallpaper, sidebar state) and saves immediately.
+The file can still be edited by hand. A broken file is moved to
 `settings.toml.bad-<time>` and defaults are used; the app always starts.
 
 ## Known gaps

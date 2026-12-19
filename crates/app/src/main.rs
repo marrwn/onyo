@@ -16,8 +16,8 @@ fn main() {
             // Must run before any component is used.
             gpui_kit::init(cx);
 
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| app::AppView::new(cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| app::AppView::new(window, cx))
             })
             .detach_and_log_err(cx);
         });

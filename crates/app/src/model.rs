@@ -57,10 +57,6 @@ impl SettingsModel {
         cx.notify();
     }
 
-    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |s| s.appearance.theme = s.appearance.theme.next());
-    }
-
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.edit(cx, |s| s.ui.sidebar_collapsed = !s.ui.sidebar_collapsed);
     }
