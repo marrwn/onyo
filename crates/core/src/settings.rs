@@ -164,6 +164,13 @@ impl Default for Background {
     }
 }
 
+/// Small UI state worth remembering between launches.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    pub sidebar_collapsed: bool,
+}
+
 // ------------------------------------------------------------- top level ----
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,6 +180,7 @@ pub struct Settings {
     pub timer: TimerSettings,
     pub appearance: Appearance,
     pub background: Background,
+    pub ui: UiSettings,
 }
 
 impl Default for Settings {
@@ -182,6 +190,7 @@ impl Default for Settings {
             timer: TimerSettings::default(),
             appearance: Appearance::default(),
             background: Background::default(),
+            ui: UiSettings::default(),
         }
     }
 }
@@ -374,6 +383,7 @@ mod tests {
         assert_eq!(s.timer.short_break_minutes, 5);
         assert_eq!(s.appearance, Appearance::default());
         assert_eq!(s.background, Background::default());
+        assert!(!s.ui.sidebar_collapsed); // no [ui] section: sidebar expanded
     }
 
     #[test]
@@ -484,6 +494,7 @@ mod tests {
         s.background.image_path = Some("/tmp/wall.png".to_string());
         s.background.dim = 60;
         s.background.blur = 12;
+        s.ui.sidebar_collapsed = true;
 
         s.save(&path).unwrap();
         assert!(!aside_path(&path, "tmp").exists());

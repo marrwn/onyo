@@ -9,7 +9,7 @@ pub mod timer;
 
 pub use settings::{
     parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Settings,
-    ThemePreset, TimerSettings,
+    ThemePreset, TimerSettings, UiSettings,
 };
 pub use theme::{best_text_on, contrast_ratio, Palette};
 pub use timer::{format_mm_ss, Config, Phase, PhaseEnd, Timer};
