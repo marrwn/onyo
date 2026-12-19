@@ -1,0 +1,14 @@
+[package]
+name = "studyroom-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "studyroom"
+path = "src/main.rs"
+
+[dependencies]
+studyroom-core = { path = "../core" }
+# GPUI Kit re-exports GPUI plus the styled components. Pin the exact version
+# you end up on; GPUI changes quickly.
+gpui-kit = "1"
