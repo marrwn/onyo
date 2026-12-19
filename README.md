@@ -25,10 +25,21 @@ Platform prerequisites for GPUI: see https://gpui-kit.com/docs/getting-started
 
 1. [x] Window matching the Figma layout (placeholders for wallpaper/music)
 2. [x] Real timer engine (start/pause/skip, focus/break phases)
-3. [ ] Settings: themes, colors, pixel font, wallpaper with dim/blur
+3. Settings and appearance
+   - [x] A. Settings model + TOML load/save (crates/core/src/settings.rs)
+   - [ ] B. Theme presets applied to the UI
+   - [ ] C. Bundled open-source fonts
+   - [ ] D. Wallpaper with dim and blur
 4. [ ] Local SQLite sessions + analytics screens
 5. v0.1 release
 6. Online: Worker + Room DO, optional Discord sign-in, friends
+
+## Settings file
+
+Created on first run in the OS config directory (Linux:
+`~/.config/studyroom/settings.toml`). Edit it by hand to change timer lengths
+while there is no settings screen. A broken file is moved to
+`settings.toml.bad-<time>` and defaults are used; the app always starts.
 
 ## Known gaps
 

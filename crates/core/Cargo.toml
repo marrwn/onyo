@@ -2,6 +2,8 @@
 name = "studyroom-core"
 version.workspace = true
 edition.workspace = true
-description = "UI-free logic for the study timer: no GPUI, no network, std only."
+description = "UI-free logic for the study timer: no GPUI, no network."
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

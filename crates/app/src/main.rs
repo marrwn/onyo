@@ -9,9 +9,19 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, Config, PhaseEnd, Timer};
+use studyroom_core::{format_mm_ss, LoadOutcome, PhaseEnd, Settings, Timer};
+
+/// Where the settings file lives: the OS config directory.
+/// Linux: ~/.config/studyroom/settings.toml
+fn settings_path() -> Option<std::path::PathBuf> {
+    directories::ProjectDirs::from("", "", "studyroom")
+        .map(|dirs| dirs.config_dir().join("settings.toml"))
+}
 
 struct TimerView {
+    /// Step B will read colors, font and background from here.
+    #[allow(dead_code)]
+    settings: Settings,
     timer: Timer,
     /// Clock epoch: the timer takes "time since app start" as `Duration`.
     epoch: Instant,
@@ -33,8 +43,24 @@ impl TimerView {
         })
         .detach();
 
+        let settings = match settings_path() {
+            Some(path) => {
+                let (settings, outcome) = Settings::load(&path);
+                println!("settings: {:?} ({})", outcome, path.display());
+                if outcome == LoadOutcome::Missing {
+                    // First run: write the defaults so the file exists to edit.
+                    if let Err(e) = settings.save(&path) {
+                        eprintln!("could not save settings: {e}");
+                    }
+                }
+                settings
+            }
+            None => Settings::default(),
+        };
+
         Self {
-            timer: Timer::new(Config::default()),
+            timer: Timer::new(settings.timer.to_config()),
+            settings,
             epoch: Instant::now(),
             shown: String::new(),
         }

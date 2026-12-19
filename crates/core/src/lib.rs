@@ -3,6 +3,11 @@
 //! Rule: nothing in this crate may import GPUI or touch the network.
 //! That keeps it unit-testable now and reusable by "room mode" later.
 
+pub mod settings;
 pub mod timer;
 
+pub use settings::{
+    parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Settings,
+    ThemePreset, TimerSettings,
+};
 pub use timer::{format_mm_ss, Config, Phase, PhaseEnd, Timer};
