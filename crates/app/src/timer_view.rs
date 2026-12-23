@@ -20,8 +20,13 @@ pub struct TimerView {
 
 impl TimerView {
     pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
-        // Repaint when settings change (e.g. a new theme).
-        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // Apply new durations and repaint when settings change.
+        cx.observe(&settings, |view, settings, cx| {
+            let config = settings.read(cx).settings.timer.to_config();
+            view.timer.set_config(config);
+            cx.notify();
+        })
+        .detach();
 
         // Background loop: poll 5x per second, repaint only when needed.
         // It keeps running while another page is showing, so the timer
@@ -124,14 +129,14 @@ impl Render for TimerView {
                         })),
                     )
                     .child(
-                        pill("skip", "Skip", rgba(0x00000040), rgb(p.text)).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill("skip", "Skip", rgba(0x00000040), rgb(p.text)).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 let now = this.now();
                                 let end = this.timer.skip(now);
                                 this.on_phase_end(end);
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             // Bottom-left: avatar roster placeholder (solo for now).
