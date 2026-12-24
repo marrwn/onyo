@@ -29,6 +29,7 @@ fn shapes(name: &str) -> Option<&'static str> {
         "win-max" => r#"<rect x="5" y="5" width="14" height="14" rx="1"/>"#,
         "win-close" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
         "users" => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 15-5 16 0"/>"#,
+        "chart" => r#"<path d="M5 20v-8M12 20V4M19 20v-11"/>"#,
         _ => return None,
     })
 }

@@ -15,7 +15,12 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
+<<<<<<< HEAD
       - uses: actions/checkout@v4
+=======
+      - uses: actions/checkout@v7
+
+>>>>>>> 019e2d59f76e670d463414a7dea2e2d5ee31ce44
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

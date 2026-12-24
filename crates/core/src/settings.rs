@@ -75,6 +75,10 @@ pub struct TimerSettings {
     pub short_break_minutes: u32,
     pub long_break_minutes: u32,
     pub sessions_per_cycle: u32,
+    /// Start the next phase without pressing play.
+    pub auto_start: bool,
+    pub chime: bool,
+    pub daily_goal_minutes: u32,
 }
 
 impl Default for TimerSettings {
@@ -84,6 +88,9 @@ impl Default for TimerSettings {
             short_break_minutes: 5,
             long_break_minutes: 15,
             sessions_per_cycle: 4,
+            auto_start: false,
+            chime: true,
+            daily_goal_minutes: 120,
         }
     }
 }
@@ -276,6 +283,7 @@ impl Settings {
         t.sessions_per_cycle = t.sessions_per_cycle.clamp(1, 12);
 
         self.ui.font_size = self.ui.font_size.clamp(12, 20);
+        self.timer.daily_goal_minutes = self.timer.daily_goal_minutes.clamp(15, 720);
         self.background.dim = self.background.dim.min(100);
         self.background.blur = self.background.blur.min(40);
 
