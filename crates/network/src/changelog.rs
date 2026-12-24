@@ -17,14 +17,27 @@ fn parse_changelog(text: &str) -> Vec<Entry> {
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(title) = line.strip_prefix("## ") {
             entries.push(Entry {
-                title: title.to_string(),
+                title: clean(title),
                 lines: Vec::new(),
             });
         } else if let Some(entry) = entries.last_mut() {
             entry.lines.push(line.to_string());
         }
     }
+    // Drops headings with nothing under them, such as "Unreleased".
+    entries.retain(|e| !e.lines.is_empty());
     entries
+}
+
+/// Turns "[0.2.0](url) - date" into "0.2.0 - date".
+fn clean(title: &str) -> String {
+    let mut t = title.to_string();
+    if let Some(a) = t.find("](") {
+        if let Some(len) = t[a..].find(')') {
+            t.replace_range(a + 1..=a + len, "");
+        }
+    }
+    t.replace(['[', ']'], "")
 }
 
 fn parts(v: &str) -> Option<[u64; 3]> {
@@ -59,5 +72,12 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert_eq!(e[0].title, "0.2.0");
         assert_eq!(e[1].lines, ["- a"]);
+    }
+
+    #[test]
+    fn cleans_release_plz_headings() {
+        let e = parse_changelog("## [Unreleased]\n## [0.2.0](https://x.y/z) - 2026-12-25\n- a\n");
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].title, "0.2.0 - 2026-12-25");
     }
 }
