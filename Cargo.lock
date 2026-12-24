@@ -6851,7 +6851,7 @@ dependencies = [
 
 [[package]]
 name = "study-network"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -6861,7 +6861,7 @@ dependencies = [
 
 [[package]]
 name = "studyroom-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6878,7 +6878,7 @@ dependencies = [
 
 [[package]]
 name = "studyroom-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "toml 0.8.23",

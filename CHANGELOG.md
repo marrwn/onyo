@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.2](https://github.com/marrwn/studypal/compare/v0.2.1...v0.2.2) - 2026-12-24
+
+### Added
+
+- *(app)* add changelog and about settings tabs with auto-updates
+- *(timer)* add audio chimes, auto-start, and daily goals
+
+### Other
+
+- update Cargo.lock dependencies
+- Merge branch 'main' into installer-up
+- Merge pull request #2 from marrwn/recover-widget-fixes
+- Add statistics page and focus session history database
+- Recover widget-fixes, analytics, and music widget changes on main base
+- Add custom icon assets and enhance timer view UI
+- Add custom theme editing and wallpaper settings support
+- Implement settings view for appearance, timer, and interface
+- Refactor app architecture to add sidebar navigation and view components
+- forgot to add this
+- (feat):theme presets and palette colors to the app ui
+- Add TOML settings model and persistence
+- Init Rust workspace with `studyroom-core` and `studyroom-app`
+- *(release)* integrate release-plz and clean changelog headers
+- Fix settings and timer views
+
 ## 0.2.1
 
 ### Added
