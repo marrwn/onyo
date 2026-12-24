@@ -8,6 +8,7 @@ use studyroom_core::{
     color_grid, contrast_ratio, role_of, BackgroundKind, ColorRole, Palette, Settings, ThemePreset,
 };
 
+use crate::fonts;
 use crate::model::SettingsModel;
 use crate::wallpaper;
 
@@ -114,12 +115,23 @@ impl SettingsPage {
                 });
             }));
 
+        let mut font_row = div().flex().flex_wrap().gap_2();
+        for (index, (choice, label)) in fonts::CHOICES.into_iter().enumerate() {
+            font_row = font_row.child(chip(("font", index), label, a.font == choice, p).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |s| s.appearance.font = choice);
+                }),
+            ));
+        }
+
         let mut body = column()
             .child(heading("Themes", p))
             .child(presets)
             .child(heading("My themes", p))
             .child(mine)
-            .child(div().flex().child(fork));
+            .child(div().flex().child(fork))
+            .child(heading("Font", p))
+            .child(font_row);
 
         if a.active_custom.is_none() {
             return body.child(heading(
@@ -291,7 +303,7 @@ impl SettingsPage {
         step: i32,
         field: fn(&mut Settings) -> &mut u32,
     ) -> Div {
-        let mut button = |index: usize, text: &'static str, delta: i32| {
+        let button = |index: usize, text: &'static str, delta: i32| {
             chip((key, index), text, false, p).on_click(cx.listener(move |this, _, _, cx| {
                 // Out-of-range results are clamped by Settings::sanitize.
                 this.edit(cx, |s| {
@@ -351,6 +363,39 @@ impl SettingsPage {
                 1,
                 |s| &mut s.timer.sessions_per_cycle,
             ))
+            .child(heading("Between phases", p))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        chip(
+                            "auto-start",
+                            if t.auto_start_next {
+                                "Auto-start next phase: on"
+                            } else {
+                                "Auto-start next phase: off"
+                            },
+                            t.auto_start_next,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit(cx, |s| s.timer.auto_start_next = !s.timer.auto_start_next);
+                        })),
+                    )
+                    .child(
+                        chip(
+                            "sound",
+                            if t.sound { "Chime: on" } else { "Chime: off" },
+                            t.sound,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit(cx, |s| s.timer.sound = !s.timer.sound);
+                        })),
+                    ),
+            )
             .child(heading("A phase already in progress keeps its length.", p))
     }
 

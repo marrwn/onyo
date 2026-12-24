@@ -5,7 +5,10 @@ use std::time::Duration;
 use gpui_kit::*;
 use studyroom_core::Palette;
 
+use crate::analytics_view::AnalyticsView;
+use crate::fonts;
 use crate::model::SettingsModel;
+use crate::sessions_model::SessionsModel;
 use crate::settings_view::SettingsPage;
 use crate::timer_view::TimerView;
 use crate::ui::icon;
@@ -13,6 +16,7 @@ use crate::ui::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
+    Analytics,
     Settings,
 }
 
@@ -21,24 +25,31 @@ const SIDEBAR_COLLAPSED: f32 = 60.0;
 
 pub struct AppView {
     settings: Entity<SettingsModel>,
+    sessions: Entity<SessionsModel>,
     page: Page,
     timer: Entity<TimerView>,
+    analytics: Entity<AnalyticsView>,
     settings_page: Entity<SettingsPage>,
 }
 
 impl AppView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
 
-        let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
+        // The session log is shared: the timer writes, Analytics reads.
+        let sessions = cx.new(|_| SessionsModel::open());
+        let timer = cx.new(|cx| TimerView::new(settings.clone(), sessions.clone(), cx));
+        let analytics = cx.new(|cx| AnalyticsView::new(settings.clone(), sessions.clone(), cx));
         // The settings page owns text inputs, which need a window to exist.
-        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), window, cx));
+        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
 
         Self {
             settings,
+            sessions,
             page: Page::Home,
             timer,
+            analytics,
             settings_page,
         }
     }
@@ -46,14 +57,19 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (p, collapsed) = {
+        let (p, collapsed, font) = {
             let model = self.settings.read(cx);
-            (model.palette(), model.settings.ui.sidebar_collapsed)
+            (
+                model.palette(),
+                model.settings.ui.sidebar_collapsed,
+                fonts::family(model.settings.appearance.font),
+            )
         };
         let page = self.page;
 
         let content = match page {
             Page::Home => self.timer.clone().into_any_element(),
+            Page::Analytics => self.analytics.clone().into_any_element(),
             Page::Settings => self.settings_page.clone().into_any_element(),
         };
 
@@ -100,6 +116,21 @@ impl Render for AppView {
                     cx.notify();
                 })),
             )
+            .child(
+                nav_item(
+                    "nav-analytics",
+                    "chart",
+                    "Analytics",
+                    page == Page::Analytics,
+                    collapsed,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.page = Page::Analytics;
+                    this.sessions.update(cx, |model, cx| model.refresh(cx));
+                    cx.notify();
+                })),
+            )
             .child(div().flex_1())
             .child(
                 nav_item(
@@ -137,6 +168,7 @@ impl Render for AppView {
         div()
             .flex()
             .size_full()
+            .font_family(font)
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
             .child(sidebar)

@@ -26,6 +26,34 @@ impl Phase {
             Phase::LongBreak => "LONG BREAK",
         }
     }
+
+    /// Sentence-case name for lists and labels.
+    pub fn title(self) -> &'static str {
+        match self {
+            Phase::Focus => "Focus",
+            Phase::ShortBreak => "Short break",
+            Phase::LongBreak => "Long break",
+        }
+    }
+
+    /// Stable key written to the sessions database.
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Phase::Focus => "focus",
+            Phase::ShortBreak => "short-break",
+            Phase::LongBreak => "long-break",
+        }
+    }
+
+    /// Inverse of [`Phase::as_key`]; `None` for a key we do not know.
+    pub fn from_key(key: &str) -> Option<Phase> {
+        match key {
+            "focus" => Some(Phase::Focus),
+            "short-break" => Some(Phase::ShortBreak),
+            "long-break" => Some(Phase::LongBreak),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +109,8 @@ pub struct Timer {
     /// Full length of the CURRENT phase, fixed when the phase began, so that
     /// changing settings mid-phase can't distort its session report.
     planned: Duration,
+    /// When a phase finishes, roll straight into the next one.
+    auto_start: bool,
 }
 
 impl Timer {
@@ -92,6 +122,7 @@ impl Timer {
             phase: Phase::Focus,
             running_since: None,
             completed_focus: 0,
+            auto_start: false,
         }
     }
 
@@ -110,6 +141,16 @@ impl Timer {
     /// Focus phases completed since the app started (skips don't count).
     pub fn completed_focus(&self) -> u32 {
         self.completed_focus
+    }
+
+    pub fn auto_start(&self) -> bool {
+        self.auto_start
+    }
+
+    /// Start the next phase automatically when one finishes. A skipped phase
+    /// never auto-starts: the user asked for it to stop.
+    pub fn set_auto_start(&mut self, auto_start: bool) {
+        self.auto_start = auto_start;
     }
 
     /// Time left at clock reading `now`. A clock that goes backwards is
@@ -175,7 +216,13 @@ impl Timer {
     /// The timer then moves to the next phase, paused and ready to start.
     pub fn update(&mut self, now: Duration) -> Option<PhaseEnd> {
         if self.is_running() && self.remaining(now).is_zero() {
-            Some(self.finish_phase(now, true))
+            let ended = self.finish_phase(now, true);
+            if self.auto_start {
+                // The next phase is full again, so starting it here simply
+                // begins counting from this moment.
+                self.start(now);
+            }
+            Some(ended)
         } else {
             None
         }
@@ -307,7 +354,11 @@ mod tests {
         for i in 1..=4 {
             let end = run_to_end(&mut t, &mut now);
             assert_eq!(end.phase, Phase::Focus);
-            let expected = if i == 4 { Phase::LongBreak } else { Phase::ShortBreak };
+            let expected = if i == 4 {
+                Phase::LongBreak
+            } else {
+                Phase::ShortBreak
+            };
             assert_eq!(t.phase(), expected);
             run_to_end(&mut t, &mut now); // the break
             assert_eq!(t.phase(), Phase::Focus);
@@ -356,7 +407,10 @@ mod tests {
     #[test]
     fn new_config_applies_at_once_to_an_untouched_phase() {
         let mut t = Timer::new(Config::default());
-        t.set_config(Config { focus: min(50), ..Config::default() });
+        t.set_config(Config {
+            focus: min(50),
+            ..Config::default()
+        });
         assert_eq!(t.remaining(s(0)), min(50));
     }
 
@@ -365,7 +419,10 @@ mod tests {
         let mut t = Timer::new(Config::default());
         t.start(s(0));
         t.pause(s(600));
-        t.set_config(Config { focus: min(50), ..Config::default() });
+        t.set_config(Config {
+            focus: min(50),
+            ..Config::default()
+        });
         assert_eq!(t.remaining(s(600)), min(15));
         let end = t.skip(s(600));
         assert_eq!(end.planned, min(25));
@@ -379,6 +436,61 @@ mod tests {
         t.start(s(0));
         assert!((t.progress(s(750)) - 0.5).abs() < 0.001);
         assert_eq!(t.progress(s(9999)), 1.0);
+    }
+
+    #[test]
+    fn auto_start_rolls_into_the_next_phase() {
+        let mut t = Timer::new(Config::default());
+        t.set_auto_start(true);
+        let mut now = s(0);
+        let end = run_to_end(&mut t, &mut now);
+        assert_eq!(end.phase, Phase::Focus);
+        assert_eq!(t.phase(), Phase::ShortBreak);
+        assert!(t.is_running(), "the break should already be counting");
+        assert_eq!(t.remaining(now), min(5));
+        assert_eq!(t.remaining(now + s(60)), min(4));
+
+        // The break ends and focus starts on its own too.
+        let end = run_to_end(&mut t, &mut now);
+        assert_eq!(end.phase, Phase::ShortBreak);
+        assert_eq!(t.phase(), Phase::Focus);
+        assert!(t.is_running());
+    }
+
+    #[test]
+    fn without_auto_start_each_phase_waits_for_the_user() {
+        let mut t = Timer::new(Config::default());
+        assert!(!t.auto_start());
+        let mut now = s(0);
+        run_to_end(&mut t, &mut now);
+        assert_eq!(t.phase(), Phase::ShortBreak);
+        assert!(!t.is_running());
+        assert_eq!(t.remaining(now), min(5));
+    }
+
+    #[test]
+    fn skipping_never_auto_starts() {
+        let mut t = Timer::new(Config::default());
+        t.set_auto_start(true);
+        t.start(s(0));
+        t.skip(s(60));
+        assert!(!t.is_running());
+        assert_eq!(t.phase(), Phase::ShortBreak);
+    }
+
+    #[test]
+    fn phase_titles_are_sentence_case() {
+        assert_eq!(Phase::Focus.title(), "Focus");
+        assert_eq!(Phase::ShortBreak.title(), "Short break");
+        assert_eq!(Phase::LongBreak.title(), "Long break");
+    }
+
+    #[test]
+    fn phase_keys_round_trip() {
+        for phase in [Phase::Focus, Phase::ShortBreak, Phase::LongBreak] {
+            assert_eq!(Phase::from_key(phase.as_key()), Some(phase));
+        }
+        assert_eq!(Phase::from_key("nope"), None);
     }
 
     #[test]

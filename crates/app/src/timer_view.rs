@@ -7,11 +7,13 @@ use gpui_kit::*;
 use studyroom_core::{format_mm_ss, BackgroundKind, PhaseEnd, Timer};
 
 use crate::model::SettingsModel;
+use crate::sessions_model::SessionsModel;
 use crate::ui::{avatar, icon, round_button};
 use crate::wallpaper;
 
 pub struct TimerView {
     settings: Entity<SettingsModel>,
+    sessions: Entity<SessionsModel>,
     timer: Timer,
     /// Clock epoch: the timer takes "time since app start" as `Duration`.
     epoch: Instant,
@@ -25,11 +27,17 @@ pub struct TimerView {
 }
 
 impl TimerView {
-    pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: Entity<SettingsModel>,
+        sessions: Entity<SessionsModel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Apply new durations and repaint when settings change.
         cx.observe(&settings, |view, settings, cx| {
             let config = settings.read(cx).settings.timer.to_config();
+            let auto_start = settings.read(cx).settings.timer.auto_start_next;
             view.timer.set_config(config);
+            view.timer.set_auto_start(auto_start);
             view.refresh_wallpaper(cx);
             cx.notify();
         })
@@ -49,9 +57,13 @@ impl TimerView {
         .detach();
 
         let config = settings.read(cx).settings.timer.to_config();
+        let auto_start = settings.read(cx).settings.timer.auto_start_next;
+        let mut timer = Timer::new(config);
+        timer.set_auto_start(auto_start);
         let mut view = Self {
             settings,
-            timer: Timer::new(config),
+            sessions,
+            timer,
             epoch: Instant::now(),
             shown: String::new(),
             wallpaper: None,
@@ -110,7 +122,7 @@ impl TimerView {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         if let Some(end) = self.timer.update(now) {
-            self.on_phase_end(end);
+            self.on_phase_end(end, cx);
             cx.notify();
             return;
         }
@@ -120,9 +132,13 @@ impl TimerView {
         }
     }
 
-    fn on_phase_end(&mut self, end: PhaseEnd) {
-        // Milestone 4: write focus phases to the local SQLite sessions table.
-        println!("phase ended: {:?}", end);
+    /// One place for everything that happens when a phase ends: log it, then
+    /// chime if the user wants that. Auto-start is the timer's own business.
+    fn on_phase_end(&mut self, end: PhaseEnd, cx: &mut Context<Self>) {
+        self.sessions.update(cx, |model, cx| model.record(&end, cx));
+        if self.settings.read(cx).settings.timer.sound {
+            crate::sound::play_phase_end();
+        }
     }
 }
 
@@ -157,7 +173,6 @@ impl Render for TimerView {
             .justify_center()
             .gap_4();
 
-        let has_image = self.wallpaper.is_some();
         if let Some(path) = &self.wallpaper {
             // The scrim uses the theme's panel color, so it darkens dark
             // themes and lightens light ones, keeping text readable.
@@ -214,7 +229,7 @@ impl Render for TimerView {
                     cx.listener(|this, _, _, cx| {
                         let now = this.now();
                         let end = this.timer.skip(now);
-                        this.on_phase_end(end);
+                        this.on_phase_end(end, cx);
                         cx.notify();
                     }),
                 ),
@@ -231,12 +246,11 @@ impl Render for TimerView {
                     .py_1()
                     .rounded_full()
                     .bg(rgba(0x00000055))
-                    .child(
-                        div()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(rgb(if running { p.accent } else { p.muted_text })),
-                    )
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(if running {
+                        p.accent
+                    } else {
+                        p.muted_text
+                    })))
                     .child(div().text_size(px(13.)).child(phase)),
             )
             .child(

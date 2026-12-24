@@ -75,6 +75,10 @@ pub struct TimerSettings {
     pub short_break_minutes: u32,
     pub long_break_minutes: u32,
     pub sessions_per_cycle: u32,
+    /// Start the next phase by itself when one finishes.
+    pub auto_start_next: bool,
+    /// Play the chime when a phase ends.
+    pub sound: bool,
 }
 
 impl Default for TimerSettings {
@@ -84,6 +88,8 @@ impl Default for TimerSettings {
             short_break_minutes: 5,
             long_break_minutes: 15,
             sessions_per_cycle: 4,
+            auto_start_next: false,
+            sound: true,
         }
     }
 }
@@ -439,6 +445,26 @@ mod tests {
         assert_eq!(s.appearance.active_custom, Some(1));
         assert_eq!(s.background.dim, 100);
         assert_eq!(s.background.blur, 40);
+    }
+
+    #[test]
+    fn timer_toggles_default_and_survive_toml() {
+        let mut s = Settings::default();
+        assert!(!s.timer.auto_start_next);
+        assert!(s.timer.sound);
+
+        // A file written before these keys existed still loads.
+        let old_file = Settings::from_toml_str("[timer]\nfocus_minutes = 30\n").unwrap();
+        assert!(!old_file.timer.auto_start_next);
+        assert!(old_file.timer.sound);
+        assert_eq!(old_file.timer.focus_minutes, 30);
+
+        s.timer.auto_start_next = true;
+        s.timer.sound = false;
+        let text = s.to_toml_string().unwrap();
+        let parsed = Settings::from_toml_str(&text).unwrap();
+        assert!(parsed.timer.auto_start_next);
+        assert!(!parsed.timer.sound);
     }
 
     #[test]

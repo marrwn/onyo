@@ -7,3 +7,6 @@ description = "UI-free logic for the study timer: no GPUI, no network."
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# Local session log. `bundled` compiles SQLite in, so the app needs no system
+# database installed on any platform.
+rusqlite = { version = "0.44", features = ["bundled"] }
