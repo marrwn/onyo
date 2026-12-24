@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.2.1
 
 ### Added
 - Changelog and About tabs in Settings.
