@@ -1,57 +1,33 @@
 //! The Settings page. Controls are built from plain divs so they follow our
 //! palette. Every change goes through `SettingsModel::edit`.
 
+use std::path::Path;
+
 use gpui_kit::*;
-use studyroom_core::{contrast_ratio, parse_hex_color, Palette, Settings, ThemePreset};
+use studyroom_core::{
+    color_grid, contrast_ratio, role_of, BackgroundKind, ColorRole, Palette, Settings, ThemePreset,
+};
 
 use crate::model::SettingsModel;
+use crate::wallpaper;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
+    Background,
     Timer,
     Interface,
 }
 
-/// Which color override a swatch row edits.
-#[derive(Clone, Copy)]
-enum Slot {
-    Accent,
-    Surface,
-    Text,
-}
-
-impl Slot {
-    fn key(self) -> &'static str {
-        match self {
-            Slot::Accent => "accent",
-            Slot::Surface => "surface",
-            Slot::Text => "text",
-        }
-    }
-
-    fn value(self, s: &mut Settings) -> &mut Option<String> {
-        match self {
-            Slot::Accent => &mut s.appearance.accent,
-            Slot::Surface => &mut s.appearance.surface,
-            Slot::Text => &mut s.appearance.text,
-        }
-    }
-}
-
-const ACCENTS: &[&str] = &[
-    "#e8b04a", "#ff6b6b", "#7aa2f7", "#9ece6a", "#bb9af7", "#ffffff",
-];
-const SURFACES: &[&str] = &[
-    "#3a2f1e", "#1f2430", "#2c3a2f", "#2d2433", "#161616", "#f6f1e7",
-];
-const TEXTS: &[&str] = &["#ffffff", "#f6f1e7", "#c9d1d9", "#2b2620"];
-
 pub struct SettingsPage {
     settings: Entity<SettingsModel>,
     section: Section,
-    /// Reset needs a second click.
+    /// Which color of the custom theme the picker edits.
+    role: ColorRole,
+    /// Destructive actions need a second click.
     confirm_reset: bool,
+    confirm_delete: bool,
+    message: Option<String>,
 }
 
 impl SettingsPage {
@@ -60,7 +36,10 @@ impl SettingsPage {
         Self {
             settings,
             section: Section::Appearance,
+            role: ColorRole::Accent,
             confirm_reset: false,
+            confirm_delete: false,
+            message: None,
         }
     }
 
@@ -79,88 +58,227 @@ impl SettingsPage {
             move |this, _, _, cx| {
                 this.section = section;
                 this.confirm_reset = false;
+                this.confirm_delete = false;
                 cx.notify();
             },
         ))
     }
 
-    fn theme_cards(&self, cx: &mut Context<Self>, p: Palette, current: ThemePreset) -> Div {
-        let mut row = div().flex().flex_wrap().gap_3();
+    // ------------------------------------------------------- appearance ----
+
+    fn appearance(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let a = &s.appearance;
+
+        let mut presets = div().flex().flex_wrap().gap_3();
         for (i, preset) in ThemePreset::ALL.into_iter().enumerate() {
-            let look = preset.palette();
-            let border = if preset == current {
-                p.accent
-            } else {
-                look.panel_border
-            };
-            row = row.child(
+            let selected = a.active_custom.is_none() && a.theme == preset;
+            presets = presets.child(
+                theme_card(
+                    ("preset", i),
+                    preset.label(),
+                    preset.palette(),
+                    selected,
+                    p.accent,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_delete = false;
+                    this.edit(cx, |s| s.appearance.select_preset(preset));
+                })),
+            );
+        }
+
+        let mut mine = div().flex().flex_wrap().gap_3();
+        for theme in &a.custom_themes {
+            let id = theme.id;
+            let selected = a.active_custom == Some(id);
+            mine = mine.child(
+                theme_card(
+                    ("custom", id as usize),
+                    &theme.name,
+                    theme.palette(),
+                    selected,
+                    p.accent,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_delete = false;
+                    this.edit(cx, |s| s.appearance.select_custom(id));
+                })),
+            );
+        }
+
+        let fork =
+            chip("fork", "Fork current theme", false, p).on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_delete = false;
+                this.edit(cx, |s| {
+                    s.appearance.fork_current();
+                });
+            }));
+
+        let mut body = column()
+            .child(heading("Themes", p))
+            .child(presets)
+            .child(heading("My themes", p))
+            .child(mine)
+            .child(div().flex().child(fork));
+
+        if a.active_custom.is_none() {
+            return body.child(heading(
+                "Presets are fixed. Fork one to change its colors.",
+                p,
+            ));
+        }
+
+        let mut roles = div().flex().flex_wrap().gap_2();
+        for (i, role) in ColorRole::ALL.into_iter().enumerate() {
+            roles = roles.child(
+                chip(("role", i), role.label(), self.role == role, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.role = role;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        let role = self.role;
+        let current = role_of(p, role);
+        let adjust = |cx: &mut Context<Self>, id: &'static str, label: &str, percent: i32| {
+            chip(id, label, false, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.edit(cx, |s| s.appearance.shade_color(role, percent));
+            }))
+        };
+
+        let mut grid = div().flex().flex_col().gap_1();
+        for (r, row) in color_grid().into_iter().enumerate() {
+            let mut line = div().flex().gap_1();
+            for (c, color) in row.into_iter().enumerate() {
+                line = line.child(
+                    div()
+                        .id(("swatch", r * 100 + c))
+                        .size(px(22.))
+                        .rounded_md()
+                        .bg(rgb(color))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |s| s.appearance.set_color(role, color));
+                        })),
+                );
+            }
+            grid = grid.child(line);
+        }
+
+        let delete_label = if self.confirm_delete {
+            "Click again to delete"
+        } else {
+            "Delete this theme"
+        };
+
+        body = body
+            .child(heading("Edit colors", p))
+            .child(roles)
+            .child(
                 div()
-                    .id(("theme-card", i))
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .w(px(150.))
-                    .p_3()
-                    .rounded_lg()
-                    .border_2()
-                    .border_color(rgb(border))
-                    .bg(rgb(look.surface))
-                    .text_color(rgb(look.text))
-                    .cursor_pointer()
-                    .child(preset.label())
+                    .items_center()
+                    .gap_3()
                     .child(
                         div()
-                            .flex()
-                            .gap_2()
-                            .child(dot(look.accent))
-                            .child(dot(look.muted_text))
-                            .child(dot(look.window_bg)),
+                            .size(px(28.))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(p.text))
+                            .bg(rgb(current)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(cx, |s| s.appearance.theme = preset);
-                    })),
-            );
+                    .child(format!("#{current:06x}"))
+                    .child(adjust(cx, "darker", "Darker", -8))
+                    .child(adjust(cx, "lighter", "Lighter", 8)),
+            )
+            .child(grid);
+
+        if contrast_ratio(p.text, p.surface) < 4.5 {
+            body = body.child("Heads up: the text color is hard to read on the panel color.");
         }
-        row
+
+        body.child(div().flex().child(
+            chip("delete", delete_label, self.confirm_delete, p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.confirm_delete {
+                        this.edit(cx, |s| s.appearance.delete_active());
+                    }
+                    this.confirm_delete = !this.confirm_delete;
+                    cx.notify();
+                },
+            )),
+        ))
     }
 
-    fn color_row(
-        &self,
-        cx: &mut Context<Self>,
-        p: Palette,
-        slot: Slot,
-        choices: &'static [&'static str],
-        current: Option<&str>,
-    ) -> Div {
-        let mut row = div().flex().flex_wrap().items_center().gap_2().child(
-            chip(
-                (slot.key(), 100usize),
-                "Theme default",
-                current.is_none(),
-                p,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.edit(cx, |s| *slot.value(s) = None);
-            })),
-        );
-        for (i, &hex) in choices.iter().enumerate() {
-            let selected = current == Some(hex);
-            row = row.child(
-                div()
-                    .id((slot.key(), i))
-                    .size(px(28.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(if selected { p.text } else { p.panel_border }))
-                    .bg(rgb(parse_hex_color(hex).unwrap_or(0)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(cx, |s| *slot.value(s) = Some(hex.to_string()));
-                    })),
-            );
-        }
-        row
+    // ------------------------------------------------------- background ----
+
+    fn choose_image(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+                .await
+            else {
+                return; // cancelled
+            };
+            let imported = wallpaper::import(file.path());
+            this.update(cx, |page, cx| {
+                match imported {
+                    Ok(path) => {
+                        page.message = None;
+                        let path = path.to_string_lossy().into_owned();
+                        page.edit(cx, move |s| {
+                            s.background.kind = BackgroundKind::Image;
+                            s.background.image_path = Some(path);
+                        });
+                    }
+                    Err(e) => page.message = Some(format!("Could not use that image: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
+
+    fn background(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let bg = &s.background;
+        let has_image = bg.kind == BackgroundKind::Image && bg.image_path.is_some();
+        let status = match &bg.image_path {
+            Some(path) if has_image && Path::new(path).exists() => "Wallpaper is on.",
+            Some(_) if has_image => "The image file is missing. Choose another.",
+            _ => "No wallpaper.",
+        };
+
+        let choose = chip("choose", "Choose image", false, p)
+            .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx)));
+        let remove = chip("remove", "Remove", false, p).on_click(cx.listener(|this, _, _, cx| {
+            this.edit(cx, |s| {
+                s.background.kind = BackgroundKind::Solid;
+                s.background.image_path = None;
+            });
+        }));
+
+        let mut body = column()
+            .child(heading("Wallpaper", p))
+            .child(status)
+            .child(div().flex().gap_2().child(choose).child(remove))
+            .child(heading("Readability", p))
+            .child(self.stepper(cx, p, "dim", "Dim (%)", bg.dim, 5, |s| {
+                &mut s.background.dim
+            }))
+            .child(self.stepper(cx, p, "blur", "Blur", bg.blur, 4, |s| {
+                &mut s.background.blur
+            }));
+        if let Some(message) = &self.message {
+            body = body.child(message.clone());
+        }
+        body
+    }
+
+    // ------------------------------------------------- timer, interface ----
 
     #[allow(clippy::too_many_arguments)]
     fn stepper(
@@ -201,23 +319,6 @@ impl SettingsPage {
             .child(plus)
     }
 
-    fn appearance(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
-        let a = &s.appearance;
-        let mut body = column()
-            .child(heading("Theme", p))
-            .child(self.theme_cards(cx, p, a.theme))
-            .child(heading("Accent color", p))
-            .child(self.color_row(cx, p, Slot::Accent, ACCENTS, a.accent.as_deref()))
-            .child(heading("Panel color", p))
-            .child(self.color_row(cx, p, Slot::Surface, SURFACES, a.surface.as_deref()))
-            .child(heading("Text color", p))
-            .child(self.color_row(cx, p, Slot::Text, TEXTS, a.text.as_deref()));
-        if contrast_ratio(p.text, p.surface) < 4.5 {
-            body = body.child("Heads up: this text color is hard to read on this panel color.");
-        }
-        body.child(heading("Coming next: fonts and wallpaper", p))
-    }
-
     fn timer(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
         let t = &s.timer;
         column()
@@ -256,9 +357,9 @@ impl SettingsPage {
     fn interface(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
         let collapsed = s.ui.sidebar_collapsed;
         let reset_label = if self.confirm_reset {
-            "Click again to reset everything"
+            "Click again to reset"
         } else {
-            "Reset all settings"
+            "Reset settings (keeps my themes)"
         };
         column()
             .child(heading("Sidebar", p))
@@ -282,7 +383,11 @@ impl SettingsPage {
                     .child(chip("reset", reset_label, self.confirm_reset, p).on_click(
                         cx.listener(|this, _, _, cx| {
                             if this.confirm_reset {
-                                this.edit(cx, |s| *s = Settings::default());
+                                this.edit(cx, |s| {
+                                    let mine = std::mem::take(&mut s.appearance.custom_themes);
+                                    *s = Settings::default();
+                                    s.appearance.custom_themes = mine;
+                                });
                             }
                             this.confirm_reset = !this.confirm_reset;
                             cx.notify();
@@ -303,11 +408,13 @@ impl Render for SettingsPage {
             .flex()
             .gap_2()
             .child(self.tab(cx, p, "Appearance", Section::Appearance))
+            .child(self.tab(cx, p, "Background", Section::Background))
             .child(self.tab(cx, p, "Timer", Section::Timer))
             .child(self.tab(cx, p, "Interface", Section::Interface));
 
         let body = match self.section {
             Section::Appearance => self.appearance(cx, p, &s),
+            Section::Background => self.background(cx, p, &s),
             Section::Timer => self.timer(cx, p, &s),
             Section::Interface => self.interface(cx, p, &s),
         };
@@ -347,6 +454,41 @@ fn heading(text: &'static str, p: Palette) -> Div {
 
 fn dot(color: u32) -> Div {
     div().size(px(14.)).rounded_full().bg(rgb(color))
+}
+
+fn theme_card(
+    id: impl Into<ElementId>,
+    name: &str,
+    look: Palette,
+    selected: bool,
+    highlight: u32,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w(px(150.))
+        .p_3()
+        .rounded_lg()
+        .border_2()
+        .border_color(rgb(if selected {
+            highlight
+        } else {
+            look.panel_border
+        }))
+        .bg(rgb(look.surface))
+        .text_color(rgb(look.text))
+        .cursor_pointer()
+        .child(name.to_string())
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(dot(look.accent))
+                .child(dot(look.muted_text))
+                .child(dot(look.window_bg)),
+        )
 }
 
 /// A small selectable button. Attach `.on_click(...)` at the call site.

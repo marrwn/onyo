@@ -1,12 +1,14 @@
 //! The Home page: the focus timer panel.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, PhaseEnd, Timer};
+use studyroom_core::{format_mm_ss, BackgroundKind, PhaseEnd, Timer};
 
 use crate::model::SettingsModel;
 use crate::ui::{avatar, pill};
+use crate::wallpaper;
 
 pub struct TimerView {
     settings: Entity<SettingsModel>,
@@ -16,6 +18,10 @@ pub struct TimerView {
     /// Last text we rendered, so we only repaint when the display changes
     /// (about once per second) instead of on every tick. Keeps idle CPU low.
     shown: String,
+    /// Processed wallpaper file currently on screen.
+    wallpaper: Option<PathBuf>,
+    /// (source image, blur) we last asked for.
+    wallpaper_key: Option<(String, u32)>,
 }
 
 impl TimerView {
@@ -24,6 +30,7 @@ impl TimerView {
         cx.observe(&settings, |view, settings, cx| {
             let config = settings.read(cx).settings.timer.to_config();
             view.timer.set_config(config);
+            view.refresh_wallpaper(cx);
             cx.notify();
         })
         .detach();
@@ -42,12 +49,58 @@ impl TimerView {
         .detach();
 
         let config = settings.read(cx).settings.timer.to_config();
-        Self {
+        let mut view = Self {
             settings,
             timer: Timer::new(config),
             epoch: Instant::now(),
             shown: String::new(),
+            wallpaper: None,
+            wallpaper_key: None,
+        };
+        view.refresh_wallpaper(cx);
+        view
+    }
+
+    /// Re-process the wallpaper in the background if image or blur changed.
+    fn refresh_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let key = {
+            let bg = &self.settings.read(cx).settings.background;
+            match (bg.kind, &bg.image_path) {
+                (BackgroundKind::Image, Some(path)) => Some((path.clone(), bg.blur)),
+                _ => None,
+            }
+        };
+        if key == self.wallpaper_key {
+            return;
         }
+        self.wallpaper_key = key.clone();
+        let Some((source, blur)) = key.clone() else {
+            self.wallpaper = None;
+            return;
+        };
+
+        let job = cx
+            .background_executor()
+            .spawn(async move { wallpaper::prepare(source.as_ref(), blur) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |view, cx| {
+                // Ignore results that a newer choice has replaced.
+                if view.wallpaper_key != key {
+                    return;
+                }
+                match result {
+                    Ok(path) => view.wallpaper = Some(path),
+                    Err(e) => {
+                        eprintln!("wallpaper: {e}");
+                        view.wallpaper = None;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn now(&self) -> Duration {
@@ -75,7 +128,10 @@ impl TimerView {
 
 impl Render for TimerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.settings.read(cx).palette();
+        let (p, dim) = {
+            let model = self.settings.read(cx);
+            (model.palette(), model.settings.background.dim)
+        };
 
         let now = self.now();
         let label = format_mm_ss(self.timer.remaining(now));
@@ -84,9 +140,9 @@ impl Render for TimerView {
         let running = self.timer.is_running();
         let phase = self.timer.phase().label();
 
-        // Main panel. The wallpaper (step D) will go behind the children;
-        // for now it's the preset's surface color.
-        div()
+        // Main panel: surface color, then (optionally) wallpaper and scrim,
+        // then the content. Later children paint on top.
+        let mut panel = div()
             .relative()
             .flex()
             .flex_col()
@@ -98,11 +154,39 @@ impl Render for TimerView {
             .bg(rgb(p.surface))
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap_4();
+
+        let has_image = self.wallpaper.is_some();
+        if let Some(path) = &self.wallpaper {
+            // The scrim uses the theme's panel color, so it darkens dark
+            // themes and lightens light ones, keeping text readable.
+            let scrim = (p.surface << 8) | (dim * 255 / 100);
+            panel = panel
+                .child(
+                    img(path.clone())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .bg(rgba(scrim)),
+                );
+        }
+
+        panel
             .child(
                 div()
                     .text_size(px(14.))
-                    .text_color(rgb(p.muted_text))
+                    .text_color(rgb(if has_image { p.text } else { p.muted_text }))
                     .child(phase),
             )
             .child(

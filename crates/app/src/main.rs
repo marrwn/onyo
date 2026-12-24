@@ -5,6 +5,7 @@ mod model;
 mod settings_view;
 mod timer_view;
 mod ui;
+mod wallpaper;
 
 use gpui_kit::*;
 

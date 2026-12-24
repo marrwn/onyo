@@ -11,5 +11,7 @@ pub use settings::{
     parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Settings,
     ThemePreset, TimerSettings, UiSettings,
 };
-pub use theme::{best_text_on, contrast_ratio, Palette};
+pub use theme::{
+    best_text_on, color_grid, contrast_ratio, role_of, shade, ColorRole, CustomTheme, Palette,
+};
 pub use timer::{format_mm_ss, Config, Phase, PhaseEnd, Timer};
