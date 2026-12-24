@@ -27,9 +27,9 @@ Platform prerequisites for GPUI: see https://gpui-kit.com/docs/getting-started
 2. [x] Real timer engine (start/pause/skip, focus/break phases)
 3. Settings and appearance
    - [x] A. Settings model + TOML load/save (crates/core/src/settings.rs)
-   - [ ] B. Theme presets applied to the UI
-   - [ ] C. Bundled open-source fonts
-   - [ ] D. Wallpaper with dim and blur
+   - [x] B. Theme presets applied to the UI
+   - [x] C. Bundled open-source fonts
+   - [x] D. Wallpaper with dim and blur
 4. [ ] Local SQLite sessions + analytics screens
 5. v0.1 release
 6. Online: Worker + Room DO, optional Discord sign-in, friends
@@ -48,3 +48,4 @@ The file can still be edited by hand. A broken file is moved to
   few GPUI signature differences on first build.
 - Auto-start of the next phase, sound on phase end, and settings for durations
   are not implemented yet.
+sss
