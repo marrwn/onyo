@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::clock::ClockCustomization;
 use crate::theme::CustomTheme;
 use crate::timer::Config;
 
@@ -225,6 +226,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub background: Background,
     pub ui: UiSettings,
+    pub clock: ClockCustomization,
 }
 
 impl Default for Settings {
@@ -235,6 +237,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             background: Background::default(),
             ui: UiSettings::default(),
+            clock: ClockCustomization::default(),
         }
     }
 }
@@ -276,6 +279,7 @@ impl Settings {
         t.sessions_per_cycle = t.sessions_per_cycle.clamp(1, 12);
 
         self.ui.font_size = self.ui.font_size.clamp(12, 20);
+        self.clock.sanitize();
         self.background.dim = self.background.dim.min(100);
         self.background.blur = self.background.blur.min(40);
 

@@ -3,10 +3,15 @@
 //! Rule: nothing in this crate may import GPUI or touch the network.
 //! That keeps it unit-testable now and reusable by "room mode" later.
 
+pub mod clock;
 pub mod settings;
 pub mod theme;
 pub mod timer;
 
+pub use clock::{
+    ClockAnchor, ClockCommand, ClockCustomization, ClockFont, ClockPlacement, ClockSize,
+    ClockStyle, WindowBounds, WorkArea, DEFAULT_HORIZONTAL_MARGIN,
+};
 pub use settings::{
     parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Mode,
     Settings, ThemePreset, TimerSettings, UiSettings,

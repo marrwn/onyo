@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, BackgroundKind, Palette, PhaseEnd, Timer};
+use studyroom_core::{
+    format_mm_ss, BackgroundKind, ClockAnchor, ClockStyle, Palette, PhaseEnd, Timer,
+};
 
 use crate::model::SettingsModel;
 use crate::music::{app_name, Player};
@@ -364,8 +366,74 @@ impl Render for TimerView {
 
         let badge_color = rgb(if running { p.accent } else { p.muted_text });
 
-        panel
-            // Phase badge.
+        let clock = self.settings.read(cx).settings.clock.clone();
+        let scale = clock.effective_scale();
+        let progress = self.timer.progress(now);
+
+        let mut digit_text = div().font_weight(FontWeight::BOLD).child(label);
+        if let Some(family) = clock.font.family() {
+            digit_text = digit_text.font_family(family);
+        }
+
+        let digits = match clock.style {
+            ClockStyle::TabularDigital => digit_text.mt(px(-24.)).text_size(px(140. * scale)),
+            ClockStyle::DotMatrix => digit_text
+                .font_family("Consolas")
+                .px_8()
+                .py_3()
+                .rounded_2xl()
+                .border_2()
+                .border_color(rgba(0xffffff33))
+                .bg(rgba(0x00000066))
+                .text_size(px(116. * scale)),
+            ClockStyle::MinimalPill => digit_text
+                .px_8()
+                .py_2()
+                .rounded_full()
+                .border_1()
+                .border_color(rgba(0xffffff38))
+                .bg(rgba(0x00000066))
+                .text_size(px(80. * scale)),
+            ClockStyle::ProgressRing => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(280. * scale))
+                .rounded_full()
+                .border_4()
+                .border_color(rgb(p.accent))
+                .bg(rgba(0x00000044))
+                .child(digit_text.text_size(px(72. * scale))),
+            ClockStyle::AnalogCompact => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(digit_text.text_size(px(96. * scale)))
+                .child(
+                    div()
+                        .w(px(220. * scale))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(rgba(0xffffff28))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(progress.clamp(0.0, 1.0)))
+                                .rounded_full()
+                                .bg(rgb(p.accent)),
+                        ),
+                ),
+        };
+
+        let timer_group = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_4()
+            .ml(px(clock.placement.offset_x as f32))
+            .mt(px(clock.placement.offset_y as f32))
             .child(
                 div()
                     .flex()
@@ -378,14 +446,19 @@ impl Render for TimerView {
                     .child(div().size(px(8.)).rounded_full().bg(badge_color))
                     .child(div().text_size(px(13.)).child(phase)),
             )
-            .child(
-                div()
-                    .mt(px(-30.))
-                    .text_size(px(140.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(label),
-            )
-            .child(controls)
+            .child(digits)
+            .child(controls);
+
+        panel = match clock.placement.anchor {
+            ClockAnchor::TopCenter => panel.justify_start().items_center().pt_10(),
+            ClockAnchor::TopLeft => panel.justify_start().items_start().pt_10().pl_10(),
+            ClockAnchor::TopRight => panel.justify_start().items_end().pt_10().pr_10(),
+            ClockAnchor::BottomCenter => panel.justify_end().items_center().pb_10(),
+            ClockAnchor::FreeDock => panel.justify_center().items_center(),
+        };
+
+        panel
+            .child(timer_group)
             // Bottom-right: music card.
             .child(self.music_card(p, cx))
     }
