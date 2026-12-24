@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, BackgroundKind, Palette, PhaseEnd, Timer};
+use studyroom_core::{format_mm_ss, BackgroundKind, Palette, Phase, PhaseEnd, Timer};
 
+use crate::history::History;
 use crate::model::SettingsModel;
 use crate::music::{app_name, Player};
 use crate::ui::{icon, round_button};
@@ -266,8 +267,12 @@ impl TimerView {
     }
 
     fn on_phase_end(&mut self, end: PhaseEnd) {
-        // Milestone 4: write focus phases to the local SQLite sessions table.
-        println!("phase ended: {:?}", end);
+        // Ignore breaks and focus phases skipped within the first minute.
+        if end.phase == Phase::Focus && end.focused.as_secs() >= 60 {
+            if let Some(history) = History::open() {
+                history.add(end.focused.as_secs(), end.completed);
+            }
+        }
     }
 }
 
