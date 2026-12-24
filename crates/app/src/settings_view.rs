@@ -492,7 +492,7 @@ impl SettingsPage {
         let cycle = self.stepper(cx, p, "cycle", t.sessions_per_cycle, 1, |s| {
             &mut s.timer.sessions_per_cycle
         });
-        group(
+        let lengths = group(
             "Lengths",
             vec![
                 row(p, "Focus", "Minutes.", focus),
@@ -500,7 +500,44 @@ impl SettingsPage {
                 row(p, "Long break", "Minutes.", long),
                 row(p, "Sessions", "Focus sessions before a long break.", cycle),
             ],
-        )
+        );
+        let auto = switch("auto-start", t.auto_start, p).on_click(cx.listener(|this, _, _, cx| {
+            this.edit(cx, |s| s.timer.auto_start = !s.timer.auto_start);
+        }));
+        let sound = switch("chime", t.chime, p).on_click(cx.listener(|this, _, _, cx| {
+            this.edit(cx, |s| s.timer.chime = !s.timer.chime);
+        }));
+        let goal = self.stepper(cx, p, "goal", t.daily_goal_minutes, 15, |s| {
+            &mut s.timer.daily_goal_minutes
+        });
+        let behavior = group(
+            "Behavior",
+            vec![
+                row(p, "Auto-start", "Begin the next phase by itself.", auto),
+                row(p, "Chime", "Play a sound when a phase ends.", sound),
+                row(p, "Daily goal", "Minutes of focus per day.", goal),
+            ],
+        );
+        let shortcuts = group(
+            "Shortcuts",
+            vec![
+                row(
+                    p,
+                    "Start or pause",
+                    "On the timer page.",
+                    div().child("Space"),
+                ),
+                row(p, "Skip phase", "On the timer page.", div().child("S")),
+                row(p, "Reset phase", "On the timer page.", div().child("R")),
+            ],
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(lengths)
+            .child(behavior)
+            .child(shortcuts)
     }
 
     fn reset(&self, cx: &mut Context<Self>, p: Palette) -> Div {

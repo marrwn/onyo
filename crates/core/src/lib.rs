@@ -4,6 +4,7 @@
 //! That keeps it unit-testable now and reusable by "room mode" later.
 
 pub mod settings;
+pub mod stats;
 pub mod theme;
 pub mod timer;
 
