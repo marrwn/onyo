@@ -3,6 +3,7 @@
 
 mod app;
 mod assets;
+mod chime;
 mod history;
 mod model;
 mod music;
