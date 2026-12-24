@@ -300,6 +300,32 @@ impl Palette {
         }
     }
 
+    /// A palette tinted by the wallpaper's main color.
+    pub fn from_wallpaper(seed: u32, dark: bool) -> Palette {
+        let s = |percent| shade(seed, percent);
+        if dark {
+            Palette {
+                window_bg: s(-80),
+                rail_bg: s(-72),
+                surface: s(-65),
+                panel_border: s(-50),
+                text: 0xffffff,
+                muted_text: s(70),
+                accent: s(45),
+            }
+        } else {
+            Palette {
+                window_bg: s(80),
+                rail_bg: s(70),
+                surface: s(88),
+                panel_border: s(55),
+                text: s(-82),
+                muted_text: s(-62),
+                accent: s(-45),
+            }
+        }
+    }
+
     pub fn on_accent(&self) -> u32 {
         best_text_on(self.accent)
     }
@@ -457,6 +483,19 @@ mod tests {
         s.appearance.set_color(ColorRole::Text, 0xabcdef);
         let text = s.to_toml_string().unwrap();
         assert_eq!(Settings::from_toml_str(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn wallpaper_palettes_stay_readable() {
+        for seed in [0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x3a7bd5, 0xf2d04a] {
+            for dark in [true, false] {
+                let p = Palette::from_wallpaper(seed, dark);
+                assert!(
+                    contrast_ratio(p.text, p.surface) >= 4.5,
+                    "{seed:06x} {dark}"
+                );
+            }
+        }
     }
 
     #[test]

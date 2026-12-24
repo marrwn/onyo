@@ -1,12 +1,12 @@
-//! Root view: the animated, collapsible sidebar plus the current page.
+//! Root view: in-app title bar, glassy hideable sidebar, current page.
 
 use std::time::Duration;
 
 use gpui_kit::*;
-use studyroom_core::Palette;
+use studyroom_core::{best_text_on, Palette};
 
 use crate::model::SettingsModel;
-use crate::settings_view::SettingsPage;
+use crate::settings_view::{Section, SettingsPage};
 use crate::timer_view::TimerView;
 use crate::ui::icon;
 
@@ -16,117 +16,166 @@ enum Page {
     Settings,
 }
 
-const SIDEBAR_EXPANDED: f32 = 200.0;
-const SIDEBAR_COLLAPSED: f32 = 60.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
 
 pub struct AppView {
     settings: Entity<SettingsModel>,
     page: Page,
     timer: Entity<TimerView>,
     settings_page: Entity<SettingsPage>,
+    /// Glass setting last sent to the OS window.
+    applied_glass: Option<bool>,
 }
 
 impl AppView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
-        // The settings page owns text inputs, which need a window to exist.
-        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), window, cx));
-
+        let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
         Self {
             settings,
             page: Page::Home,
             timer,
             settings_page,
+            applied_glass: None,
         }
     }
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (p, collapsed) = {
-            let model = self.settings.read(cx);
-            (model.palette(), model.settings.ui.sidebar_collapsed)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        self.settings.update(cx, |m, _| m.system_dark = system_dark);
+        let (font, font_size) = {
+            let ui = &self.settings.read(cx).settings.ui;
+            (ui.font.clone(), ui.font_size as f32)
         };
-        let page = self.page;
+        let (p, hidden, glass) = {
+            let ui = &self.settings.read(cx).settings.ui;
+            let p = self.settings.read(cx).palette();
+            (p, ui.sidebar_collapsed, ui.glass)
+        };
+        if self.applied_glass != Some(glass) {
+            window.set_background_appearance(if glass {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+            self.applied_glass = Some(glass);
+        }
 
+        let page = self.page;
         let content = match page {
             Page::Home => self.timer.clone().into_any_element(),
             Page::Settings => self.settings_page.clone().into_any_element(),
         };
+        let frame = p.panel_border;
+        let frame_text = rgb(best_text_on(frame));
 
-        let (from, to) = if collapsed {
-            (SIDEBAR_EXPANDED, SIDEBAR_COLLAPSED)
+        // Translucent when glassy, so the OS blur shows through.
+        let alpha = if glass { 0xb0 } else { 0xff };
+        let (from, to) = if hidden {
+            (SIDEBAR_WIDTH, 0.)
         } else {
-            (SIDEBAR_COLLAPSED, SIDEBAR_EXPANDED)
+            (0., SIDEBAR_WIDTH)
         };
-
-        let sidebar = div()
+        let mut sidebar = div()
             .flex()
             .flex_col()
             .flex_none()
             .h_full()
             .overflow_hidden()
             .py_3()
-            .gap_2()
-            .bg(rgb(p.rail_bg))
-            .child(
-                nav_item(
-                    "nav-toggle",
-                    if collapsed { "expand" } else { "collapse" },
-                    "Collapse",
-                    false,
-                    collapsed,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings
-                        .update(cx, |model, cx| model.toggle_sidebar(cx));
-                })),
-            )
-            .child(
-                nav_item(
-                    "nav-home",
-                    "clock",
-                    "Timer",
-                    page == Page::Home,
-                    collapsed,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
+            .gap_1()
+            .bg(rgba((p.rail_bg << 8) | alpha));
+        if page == Page::Settings {
+            let current = self.settings_page.read(cx).section;
+            sidebar = sidebar.child(nav_item("nav-back", "back", "Back", false, p).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.page = Page::Home;
                     cx.notify();
-                })),
-            )
-            .child(div().flex_1())
-            .child(
-                nav_item(
-                    "nav-settings",
-                    "sliders",
-                    "Settings",
-                    page == Page::Settings,
-                    collapsed,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.page = Page::Settings;
-                    cx.notify();
-                })),
-            )
-            // Slide the width. The id changes on toggle, which replays it.
-            .with_animation(
-                ("sidebar", collapsed as usize),
-                Animation::new(Duration::from_millis(180)).with_easing(ease_in_out),
-                move |el, t| el.w(px(from + (to - from) * t)),
-            );
+                }),
+            ));
+            for (id, icon_name, label, section) in [
+                ("nav-general", "users", "General", Section::General),
+                ("nav-appearance", "panel", "Appearance", Section::Appearance),
+                ("nav-timer", "clock", "Timer", Section::Timer),
+            ] {
+                sidebar = sidebar.child(
+                    nav_item(id, icon_name, label, current == section, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.settings_page.update(cx, |page, cx| {
+                                page.section = section;
+                                cx.notify();
+                            });
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+        } else {
+            sidebar = sidebar
+                .child(nav_item("nav-home", "clock", "Timer", true, p))
+                .child(div().flex_1())
+                .child(
+                    nav_item("nav-settings", "sliders", "Settings", false, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Settings;
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
+        let sidebar = sidebar.with_animation(
+            ("sidebar", hidden as usize),
+            Animation::new(Duration::from_millis(180)).with_easing(ease_in_out),
+            move |el, t| el.w(px(from + (to - from) * t)),
+        );
 
-        // Fade the page in whenever you switch.
-        let body = div()
+        // Title bar: part of the frame around the wallpaper.
+        let title_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(38.))
+            .text_color(frame_text)
+            .child(
+                div()
+                    .id("toggle-sidebar")
+                    .px_3()
+                    .cursor_pointer()
+                    .child(icon("panel", 18., frame_text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .px_2()
+                    .text_size(px(13.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child("flo"),
+            )
+            .child(window_button("win-min", WindowControlArea::Min, frame_text))
+            .child(window_button("win-max", WindowControlArea::Max, frame_text))
+            .child(window_button(
+                "win-close",
+                WindowControlArea::Close,
+                frame_text,
+            ));
+
+        let page_area = div()
             .flex()
             .flex_1()
-            .h_full()
+            .min_h_0()
             .child(content)
             .with_animation(
                 ("page", page as usize),
@@ -134,50 +183,81 @@ impl Render for AppView {
                 |el, t| el.opacity(t),
             );
 
-        div()
+        let mut root = div();
+        if !font.is_empty() {
+            root = root.font_family(font);
+        }
+        root.text_size(px(font_size))
             .flex()
             .size_full()
-            .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
             .child(sidebar)
-            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .bg(rgb(frame))
+                    .child(title_bar)
+                    .child(page_area),
+            )
     }
 }
 
-/// One sidebar row: icon always, label only when expanded.
+/// On Windows the OS performs these from the control area (with snap
+/// layouts). Elsewhere we handle the click ourselves.
+fn window_button(name: &'static str, area: WindowControlArea, color: Rgba) -> Stateful<Div> {
+    let close = name == "win-close";
+    let button = div()
+        .id(name)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(46.))
+        .h_full()
+        .window_control_area(area)
+        .hover(move |s| {
+            s.bg(if close {
+                rgb(0xe81123)
+            } else {
+                rgba(0xffffff22)
+            })
+        })
+        .child(icon(name, 16., color));
+    if cfg!(target_os = "windows") {
+        return button;
+    }
+    button.on_click(move |_, window, _| match name {
+        "win-min" => window.minimize_window(),
+        "win-max" => window.zoom_window(),
+        _ => window.remove_window(),
+    })
+}
+
 fn nav_item(
     id: &'static str,
     name: &str,
     label: &'static str,
     active: bool,
-    collapsed: bool,
     p: Palette,
 ) -> Stateful<Div> {
-    let (bg, fg) = if active {
-        (rgb(p.surface), rgb(p.accent))
-    } else {
-        (rgba(0x00000000), rgb(p.muted_text))
-    };
-
-    let mut row = div()
+    let fg = rgb(if active { p.text } else { p.muted_text });
+    div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap_3()
         .mx_2()
         .px_3()
-        .h(px(44.))
-        .rounded_xl()
+        .h(px(38.))
+        .rounded_lg()
         .cursor_pointer()
-        .bg(bg)
+        .bg(rgba(if active { 0xffffff1c } else { 0x00000000 }))
         .text_color(fg)
-        .hover(|style| style.opacity(0.75))
-        .child(icon(name, 20., fg));
-
-    if collapsed {
-        row = row.justify_center();
-    } else {
-        row = row.child(label);
-    }
-    row
+        .hover(|s| s.bg(rgba(0xffffff12)))
+        .child(icon(name, 18., fg))
+        .child(label)
 }

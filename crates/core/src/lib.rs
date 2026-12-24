@@ -8,8 +8,8 @@ pub mod theme;
 pub mod timer;
 
 pub use settings::{
-    parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Settings,
-    ThemePreset, TimerSettings, UiSettings,
+    parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Mode,
+    Settings, ThemePreset, TimerSettings, UiSettings,
 };
 pub use theme::{
     best_text_on, color_grid, contrast_ratio, role_of, shade, ColorRole, CustomTheme, Palette,

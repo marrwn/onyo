@@ -26,12 +26,3 @@ pub fn round_button(id: &'static str, name: &str, size: f32, bg: Rgba, fg: Rgba)
         .active(|style| style.opacity(0.6))
         .child(icon(name, size * 0.42, fg))
 }
-
-pub fn avatar(color: u32) -> impl IntoElement {
-    div()
-        .size(px(36.))
-        .rounded_full()
-        .border_2()
-        .border_color(rgb(0xffffff))
-        .bg(rgb(color))
-}
