@@ -1,0 +1,40 @@
+name: Feature Request
+description: Suggest an improvement, customization option, or new feature
+title: "feat: "
+labels: ["type: feat"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the friction or missing workflow.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How should it work or look? Keep it minimal and distraction-free.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - timer
+        - floating island / mini-timer
+        - theme / customization
+        - stats / profile
+        - music widget
+        - tasks
+        - rooms / backend
+        - other
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Mockups / References (optional)
+      description: Paste screenshots, rough sketches, or links to inspiration.
