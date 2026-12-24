@@ -16,7 +16,10 @@ fn parse_changelog(text: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(title) = line.strip_prefix("## ") {
-            entries.push(Entry { title: title.to_string(), lines: Vec::new() });
+            entries.push(Entry {
+                title: title.to_string(),
+                lines: Vec::new(),
+            });
         } else if let Some(entry) = entries.last_mut() {
             entry.lines.push(line.to_string());
         }
@@ -26,7 +29,11 @@ fn parse_changelog(text: &str) -> Vec<Entry> {
 
 fn parts(v: &str) -> Option<[u64; 3]> {
     let mut it = v.trim().trim_start_matches('v').split('.');
-    let out = [it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?];
+    let out = [
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ];
     it.next().is_none().then_some(out)
 }
 

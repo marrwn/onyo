@@ -285,4 +285,3 @@ fn nav_item(
         .child(icon(name, 18., fg))
         .child(label)
 }
-

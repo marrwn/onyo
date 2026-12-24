@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use studyroom_core::Phase;
 
 use gpui_kit::*;
 use studyroom_core::{
@@ -507,7 +508,17 @@ impl Render for TimerView {
                     .child(div().text_size(px(13.)).child(phase)),
             )
             .child(digits)
-            .child(controls);
+            .child(controls)
+            .child(
+                div()
+                    .px_4()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgba(0x00000055))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(13.))
+                    .child(goal_line),
+            );
 
         panel = match clock.placement.anchor {
             ClockAnchor::TopCenter => panel.justify_start().items_center().pt_10(),

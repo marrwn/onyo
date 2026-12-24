@@ -16,6 +16,9 @@ directories = "5"
 image = "0.25"
 rfd = "0.15"
 anyhow = "1"
+chrono = "0.4"
+rodio = "0.20"
+rusqlite = { version = "0.32", features = ["bundled"] }
 study-network = { path = "../network" }
 
 [target.'cfg(windows)'.dependencies]
