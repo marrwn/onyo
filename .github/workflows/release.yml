@@ -1,0 +1,43 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check tag, version and changelog
+        shell: pwsh
+        run: |
+          $v = "$env:GITHUB_REF_NAME".TrimStart("v")
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $crate = ($meta.packages | Where-Object name -eq "studyroom-app").version
+          if ($crate -ne $v) { throw "Tag $v does not match Cargo version $crate" }
+          $m = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $([regex]::Escape($v))\b[^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $m.Success) { throw "CHANGELOG.md has no section for $v" }
+          $m.Groups[1].Value.Trim() | Set-Content notes.md
+          "VERSION=$v" >> $env:GITHUB_ENV
+
+      - run: cargo test --workspace
+      - run: cargo build --release -p studyroom-app
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" installer\flo.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          $hash = (Get-FileHash dist\flo-setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  flo-setup.exe" | Set-Content dist\SHA256SUMS.txt
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/flo-setup.exe dist/SHA256SUMS.txt --draft --title "flo ${{ github.ref_name }}" --notes-file notes.md

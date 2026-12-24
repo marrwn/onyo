@@ -5,6 +5,7 @@
 
 pub mod clock;
 pub mod settings;
+pub mod stats;
 pub mod theme;
 pub mod timer;
 

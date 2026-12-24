@@ -3,9 +3,12 @@
 
 mod app;
 mod assets;
+mod chime;
+mod history;
 mod model;
 mod music;
 mod settings_view;
+mod stats_view;
 mod timer_view;
 mod ui;
 mod wallpaper;

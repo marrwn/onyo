@@ -76,6 +76,10 @@ pub struct TimerSettings {
     pub short_break_minutes: u32,
     pub long_break_minutes: u32,
     pub sessions_per_cycle: u32,
+    /// Start the next phase without pressing play.
+    pub auto_start: bool,
+    pub chime: bool,
+    pub daily_goal_minutes: u32,
 }
 
 impl Default for TimerSettings {
@@ -85,6 +89,9 @@ impl Default for TimerSettings {
             short_break_minutes: 5,
             long_break_minutes: 15,
             sessions_per_cycle: 4,
+            auto_start: false,
+            chime: true,
+            daily_goal_minutes: 120,
         }
     }
 }

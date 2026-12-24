@@ -7,12 +7,14 @@ use studyroom_core::{best_text_on, Palette};
 
 use crate::model::SettingsModel;
 use crate::settings_view::{Section, SettingsPage};
+use crate::stats_view::StatsPage;
 use crate::timer_view::TimerView;
 use crate::ui::icon;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
+    Stats,
     Settings,
 }
 
@@ -23,6 +25,7 @@ pub struct AppView {
     page: Page,
     timer: Entity<TimerView>,
     settings_page: Entity<SettingsPage>,
+    stats_page: Entity<StatsPage>,
     /// Glass setting last sent to the OS window.
     applied_glass: Option<bool>,
 }
@@ -33,7 +36,9 @@ impl AppView {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
+        let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
         Self {
+            stats_page,
             settings,
             page: Page::Home,
             timer,
@@ -72,6 +77,7 @@ impl Render for AppView {
         let content = match page {
             Page::Home => self.timer.clone().into_any_element(),
             Page::Settings => self.settings_page.clone().into_any_element(),
+            Page::Stats => self.stats_page.clone().into_any_element(),
         };
         let frame = p.panel_border;
         let frame_text = rgb(best_text_on(frame));
@@ -121,7 +127,23 @@ impl Render for AppView {
             }
         } else {
             sidebar = sidebar
-                .child(nav_item("nav-home", "clock", "Timer", true, p))
+                .child(
+                    nav_item("nav-home", "clock", "Timer", page == Page::Home, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Home;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    nav_item("nav-stats", "users", "Profile", page == Page::Stats, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Stats;
+                            this.stats_page.update(cx, |stats, cx| stats.refresh(cx));
+                            cx.notify();
+                        }),
+                    ),
+                )
                 .child(div().flex_1())
                 .child(
                     nav_item("nav-settings", "sliders", "Settings", false, p).on_click(
@@ -164,7 +186,7 @@ impl Render for AppView {
                     .px_2()
                     .text_size(px(13.))
                     .window_control_area(WindowControlArea::Drag)
-                    .child("flo"),
+                    .child("studyroom"),
             )
             .child(window_button("win-min", WindowControlArea::Min, frame_text))
             .child(window_button("win-max", WindowControlArea::Max, frame_text))

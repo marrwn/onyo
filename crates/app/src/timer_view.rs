@@ -8,6 +8,8 @@ use studyroom_core::{
     format_mm_ss, BackgroundKind, ClockAnchor, ClockStyle, Palette, PhaseEnd, Timer,
 };
 
+use crate::chime;
+use crate::history::{day_number, History};
 use crate::model::SettingsModel;
 use crate::music::{app_name, Player};
 use crate::ui::{icon, round_button};
@@ -22,6 +24,10 @@ pub struct TimerView {
     /// (about once per second) instead of on every tick. Keeps idle CPU low.
     shown: String,
     player: Player,
+    /// For keyboard shortcuts.
+    focus: FocusHandle,
+    /// (day, seconds focused that day), for the daily goal.
+    today: (i64, u64),
     /// Processed wallpaper file currently on screen.
     wallpaper: Option<PathBuf>,
     /// (source image, blur) we last asked for.
@@ -60,6 +66,8 @@ impl TimerView {
             epoch: Instant::now(),
             shown: String::new(),
             player: Player::new(),
+            focus: cx.focus_handle(),
+            today: load_today(),
             wallpaper: None,
             wallpaper_key: None,
         };
@@ -129,6 +137,14 @@ impl TimerView {
         let now = self.now();
         if let Some(end) = self.timer.update(now) {
             self.on_phase_end(end);
+            let timer = &self.settings.read(cx).settings.timer;
+            let (ring, auto_start) = (timer.chime, timer.auto_start);
+            if ring {
+                chime::play();
+            }
+            if auto_start {
+                self.timer.start(now);
+            }
             cx.notify();
             return;
         }
@@ -268,9 +284,25 @@ impl TimerView {
     }
 
     fn on_phase_end(&mut self, end: PhaseEnd) {
-        // Milestone 4: write focus phases to the local SQLite sessions table.
-        println!("phase ended: {:?}", end);
+        // Ignore breaks and focus phases skipped within the first minute.
+        if end.phase == Phase::Focus && end.focused.as_secs() >= 60 {
+            if let Some(history) = History::open() {
+                history.add(end.focused.as_secs(), end.completed);
+            }
+            self.today = load_today();
+        }
     }
+}
+
+fn load_today() -> (i64, u64) {
+    let day = day_number(chrono::Local::now());
+    let seconds = History::open().and_then(|h| h.all().ok()).map_or(0, |all| {
+        all.iter()
+            .filter(|s| s.day == day)
+            .map(|s| s.focused_secs)
+            .sum()
+    });
+    (day, seconds)
 }
 
 impl Render for TimerView {
@@ -289,7 +321,35 @@ impl Render for TimerView {
 
         // Main panel: surface color, then (optionally) wallpaper and scrim,
         // then the content. Later children paint on top.
+        let goal = u64::from(self.settings.read(cx).settings.timer.daily_goal_minutes);
+        // A total from an earlier day counts as zero.
+        let done = if self.today.0 == day_number(chrono::Local::now()) {
+            self.today.1 / 60
+        } else {
+            0
+        };
+        let goal_line = format!("Today {done} of {goal} min");
+
+        // Shortcuts work once the panel has been clicked.
         let mut panel = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+                    return;
+                }
+                let now = this.now();
+                match key.key.as_str() {
+                    "space" => this.timer.toggle(now),
+                    "s" => {
+                        let end = this.timer.skip(now);
+                        this.on_phase_end(end);
+                    }
+                    "r" => this.timer.reset(),
+                    _ => return,
+                }
+                cx.notify();
+            }))
             .relative()
             .flex()
             .flex_col()
