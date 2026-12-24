@@ -1,0 +1,45 @@
+//! Our own small icon set, embedded as SVG, so icon names can't go missing.
+//! Anything we don't define falls through to the icons bundled with gpui-kit.
+
+use std::borrow::Cow;
+
+use gpui_kit::*;
+
+pub struct Assets;
+
+/// Shapes on a 24x24 grid, drawn as 2px rounded strokes.
+fn shapes(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "play" => r#"<path d="M7 4l13 8-13 8z" fill="black"/>"#,
+        "pause" => r#"<path d="M8 5v14M16 5v14" stroke-width="4"/>"#,
+        "skip" => r#"<path d="M5 5l9 7-9 7z" fill="black"/><path d="M19 5v14"/>"#,
+        "back" => r#"<path d="M19 5l-9 7 9 7z" fill="black"/><path d="M5 5v14"/>"#,
+        "reset" => r#"<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"/>"#,
+        "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>"#,
+        "sliders" => r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#,
+        "collapse" => r#"<path d="M12 6l-6 6 6 6M19 6l-6 6 6 6"/>"#,
+        "expand" => r#"<path d="M5 6l6 6-6 6M12 6l6 6-6 6"/>"#,
+        "music" => r#"<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>"#,
+        _ => return None,
+    })
+}
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        let ours = path
+            .strip_prefix("studyroom/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .and_then(shapes);
+        if let Some(body) = ours {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+            );
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}

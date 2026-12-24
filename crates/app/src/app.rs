@@ -1,12 +1,14 @@
-//! Root view: the collapsible sidebar plus the current page.
+//! Root view: the animated, collapsible sidebar plus the current page.
 
-use gpui_kit::component::*;
+use std::time::Duration;
+
 use gpui_kit::*;
 use studyroom_core::Palette;
 
 use crate::model::SettingsModel;
 use crate::settings_view::SettingsPage;
 use crate::timer_view::TimerView;
+use crate::ui::icon;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -15,7 +17,7 @@ enum Page {
 }
 
 const SIDEBAR_EXPANDED: f32 = 200.0;
-const SIDEBAR_COLLAPSED: f32 = 56.0;
+const SIDEBAR_COLLAPSED: f32 = 60.0;
 
 pub struct AppView {
     settings: Entity<SettingsModel>,
@@ -27,7 +29,6 @@ pub struct AppView {
 impl AppView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
-        // Re-render (sidebar width, colors) whenever settings change.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
 
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
@@ -55,42 +56,54 @@ impl Render for AppView {
             Page::Settings => self.settings_page.clone().into_any_element(),
         };
 
+        let (from, to) = if collapsed {
+            (SIDEBAR_EXPANDED, SIDEBAR_COLLAPSED)
+        } else {
+            (SIDEBAR_COLLAPSED, SIDEBAR_EXPANDED)
+        };
+
         let sidebar = div()
             .flex()
             .flex_col()
             .flex_none()
             .h_full()
-            .w(px(if collapsed { SIDEBAR_COLLAPSED } else { SIDEBAR_EXPANDED }))
+            .overflow_hidden()
             .py_3()
-            .gap_1()
+            .gap_2()
             .bg(rgb(p.rail_bg))
             .child(
                 nav_item(
                     "nav-toggle",
-                    if collapsed { IconName::PanelLeftOpen } else { IconName::PanelLeftClose },
+                    if collapsed { "expand" } else { "collapse" },
                     "Collapse",
                     false,
                     collapsed,
                     p,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.update(cx, |model, cx| model.toggle_sidebar(cx));
+                    this.settings
+                        .update(cx, |model, cx| model.toggle_sidebar(cx));
                 })),
             )
             .child(
-                // NOTE: Moon is a placeholder icon for the timer page; swap in
-                // a clock/house icon if your gpui-kit version has one.
-                nav_item("nav-home", IconName::Moon, "Timer", page == Page::Home, collapsed, p)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Home;
-                        cx.notify();
-                    })),
+                nav_item(
+                    "nav-home",
+                    "clock",
+                    "Timer",
+                    page == Page::Home,
+                    collapsed,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.page = Page::Home;
+                    cx.notify();
+                })),
             )
-            .child(div().flex_1()) // spacer: push Settings to the bottom
+            .child(div().flex_1())
             .child(
                 nav_item(
                     "nav-settings",
-                    IconName::Settings,
+                    "sliders",
                     "Settings",
                     page == Page::Settings,
                     collapsed,
@@ -100,6 +113,24 @@ impl Render for AppView {
                     this.page = Page::Settings;
                     cx.notify();
                 })),
+            )
+            // Slide the width. The id changes on toggle, which replays it.
+            .with_animation(
+                ("sidebar", collapsed as usize),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_in_out),
+                move |el, t| el.w(px(from + (to - from) * t)),
+            );
+
+        // Fade the page in whenever you switch.
+        let body = div()
+            .flex()
+            .flex_1()
+            .h_full()
+            .child(content)
+            .with_animation(
+                ("page", page as usize),
+                Animation::new(Duration::from_millis(220)).with_easing(ease_in_out),
+                |el, t| el.opacity(t),
             );
 
         div()
@@ -108,21 +139,21 @@ impl Render for AppView {
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
             .child(sidebar)
-            .child(div().flex().flex_1().h_full().child(content))
+            .child(body)
     }
 }
 
 /// One sidebar row: icon always, label only when expanded.
 fn nav_item(
     id: &'static str,
-    icon: IconName,
+    name: &str,
     label: &'static str,
     active: bool,
     collapsed: bool,
     p: Palette,
 ) -> Stateful<Div> {
     let (bg, fg) = if active {
-        (rgb(p.surface), rgb(p.text))
+        (rgb(p.surface), rgb(p.accent))
     } else {
         (rgba(0x00000000), rgb(p.muted_text))
     };
@@ -134,13 +165,13 @@ fn nav_item(
         .gap_3()
         .mx_2()
         .px_3()
-        .h(px(40.))
-        .rounded_lg()
+        .h(px(44.))
+        .rounded_xl()
         .cursor_pointer()
         .bg(bg)
-        .text_color(fg) // the icon inherits this color
-        .hover(|style| style.opacity(0.85))
-        .child(Icon::new(icon));
+        .text_color(fg)
+        .hover(|style| style.opacity(0.75))
+        .child(icon(name, 20., fg));
 
     if collapsed {
         row = row.justify_center();
