@@ -307,7 +307,11 @@ mod tests {
         for i in 1..=4 {
             let end = run_to_end(&mut t, &mut now);
             assert_eq!(end.phase, Phase::Focus);
-            let expected = if i == 4 { Phase::LongBreak } else { Phase::ShortBreak };
+            let expected = if i == 4 {
+                Phase::LongBreak
+            } else {
+                Phase::ShortBreak
+            };
             assert_eq!(t.phase(), expected);
             run_to_end(&mut t, &mut now); // the break
             assert_eq!(t.phase(), Phase::Focus);
@@ -356,7 +360,10 @@ mod tests {
     #[test]
     fn new_config_applies_at_once_to_an_untouched_phase() {
         let mut t = Timer::new(Config::default());
-        t.set_config(Config { focus: min(50), ..Config::default() });
+        t.set_config(Config {
+            focus: min(50),
+            ..Config::default()
+        });
         assert_eq!(t.remaining(s(0)), min(50));
     }
 
@@ -365,7 +372,10 @@ mod tests {
         let mut t = Timer::new(Config::default());
         t.start(s(0));
         t.pause(s(600));
-        t.set_config(Config { focus: min(50), ..Config::default() });
+        t.set_config(Config {
+            focus: min(50),
+            ..Config::default()
+        });
         assert_eq!(t.remaining(s(600)), min(15));
         let end = t.skip(s(600));
         assert_eq!(end.planned, min(25));

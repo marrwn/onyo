@@ -4,12 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
+use study_network::{self as update, Release, REPO, VERSION, WEBSITE};
 use studyroom_core::{
-    color_grid, contrast_ratio, role_of, BackgroundKind, ColorRole, Mode, Palette, Settings,
-    ThemePreset,
+    color_grid, contrast_ratio, role_of, BackgroundKind, ClockAnchor, ClockCommand, ClockFont,
+    ClockSize, ClockStyle, ColorRole, Mode, Palette, Settings, ThemePreset,
 };
 
 use crate::model::{is_dark, SettingsModel};
+use crate::ui::icon;
 use crate::wallpaper;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,17 @@ pub enum Section {
     General,
     Appearance,
     Timer,
+    Changelog,
+    About,
+}
+
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Downloading,
+    Failed(String),
 }
 
 pub struct SettingsPage {
@@ -29,12 +42,13 @@ pub struct SettingsPage {
     confirm_reset: bool,
     confirm_delete: bool,
     message: Option<String>,
+    update: UpdateState,
 }
 
 impl SettingsPage {
     pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        Self {
+        let mut page = Self {
             settings,
             section: Section::General,
             name_focus: cx.focus_handle(),
@@ -42,7 +56,132 @@ impl SettingsPage {
             confirm_reset: false,
             confirm_delete: false,
             message: None,
+            update: UpdateState::Idle,
+        };
+        // Quiet check at startup; the result shows on the About tab.
+        page.check_updates(cx);
+        page
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            UpdateState::Checking | UpdateState::Downloading
+        ) {
+            return;
         }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        let task = cx.background_executor().spawn(async { update::check() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |page, cx| {
+                page.update = match result {
+                    Ok(Some(release)) => UpdateState::Available(release),
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(e) => UpdateState::Failed(format!("Could not check: {e}")),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Available(release) = &self.update else {
+            return;
+        };
+        let release = release.clone();
+        self.update = UpdateState::Downloading;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { update::download_and_launch(&release) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |page, cx| match result {
+                // The installer replaces our files, so get out of its way.
+                Ok(()) => cx.quit(),
+                Err(e) => {
+                    page.update = UpdateState::Failed(format!("Update failed: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn changelog(&self, p: Palette) -> Div {
+        let mut body = div().flex().flex_col().gap_6();
+        for entry in update::changelog() {
+            let mut card = column()
+                .p_5()
+                .rounded_xl()
+                .border_1()
+                .border_color(rgba(0x80808033))
+                .child(div().font_weight(FontWeight::BOLD).child(entry.title));
+            for line in entry.lines {
+                card = match line.strip_prefix("### ") {
+                    Some(title) => {
+                        card.child(div().text_color(rgb(p.muted_text)).child(title.to_string()))
+                    }
+                    None => card.child(div().child(line)),
+                };
+            }
+            body = body.child(card);
+        }
+        body
+    }
+
+    fn about(&self, cx: &mut Context<Self>, p: Palette) -> Div {
+        let status: String = match &self.update {
+            UpdateState::Idle => "Not checked yet.".into(),
+            UpdateState::Checking => "Checking...".into(),
+            UpdateState::UpToDate => "You have the latest version.".into(),
+            UpdateState::Available(r) => format!("Version {} is available.", r.version),
+            UpdateState::Downloading => "Downloading...".into(),
+            UpdateState::Failed(e) => e.clone(),
+        };
+        let mut buttons = div().flex().gap_2().child(
+            chip("check", "Check for updates", true, p)
+                .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+        );
+        if matches!(self.update, UpdateState::Available(_)) {
+            buttons = buttons.child(
+                chip("install", "Install and restart", true, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+            );
+        }
+        let website = chip("website", "Website", true, p).on_click(|_, _, cx| cx.open_url(WEBSITE));
+        let github = chip("github", "GitHub", true, p)
+            .on_click(|_, _, cx| cx.open_url(&format!("https://github.com/{REPO}")));
+        column()
+            .gap_6()
+            .child(
+                column()
+                    .items_center()
+                    .child(icon("logo", 96., rgb(p.accent)))
+                    .child(div().text_size(px(24.)).child("flo"))
+                    .child(
+                        div()
+                            .text_color(rgb(p.muted_text))
+                            .child(format!("Version {VERSION}")),
+                    ),
+            )
+            .child(group(
+                "About",
+                vec![
+                    row(p, "Updates", status, buttons),
+                    row(
+                        p,
+                        "Links",
+                        "Project pages.",
+                        div().flex().gap_2().child(website).child(github),
+                    ),
+                ],
+            ))
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
@@ -492,13 +631,145 @@ impl SettingsPage {
         let cycle = self.stepper(cx, p, "cycle", t.sessions_per_cycle, 1, |s| {
             &mut s.timer.sessions_per_cycle
         });
-        let lengths = group(
-            "Lengths",
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(group(
+                "Lengths",
+                vec![
+                    row(p, "Focus", "Minutes.", focus),
+                    row(p, "Short break", "Minutes.", short),
+                    row(p, "Long break", "Minutes.", long),
+                    row(p, "Sessions", "Focus sessions before a long break.", cycle),
+                ],
+            ))
+            .child(self.clock_section(cx, p, s))
+    }
+
+    fn clock_section(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let clock = &s.clock;
+
+        let mut styles = div().flex().flex_wrap().gap_1();
+        for (i, style) in ClockStyle::ALL.into_iter().enumerate() {
+            styles = styles.child(
+                chip(("clock-style", i), style.label(), clock.style == style, p).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockStyle(style)));
+                    }),
+                ),
+            );
+        }
+
+        let mut sizes = div().flex().gap_1();
+        for (i, size) in ClockSize::ALL.into_iter().enumerate() {
+            sizes = sizes.child(
+                chip(("clock-size", i), size.label(), clock.size == size, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockSize(size)));
+                    },
+                )),
+            );
+        }
+
+        let mut fonts = div().flex().gap_1();
+        for (i, font) in ClockFont::ALL.into_iter().enumerate() {
+            fonts = fonts.child(
+                chip(("clock-font", i), font.label(), clock.font == font, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockFont(font)));
+                    },
+                )),
+            );
+        }
+
+        let mut anchors = div().flex().flex_wrap().gap_1();
+        for (i, anchor) in ClockAnchor::ALL.into_iter().enumerate() {
+            let selected = clock.placement.anchor == anchor;
+            anchors = anchors.child(
+                chip(("clock-anchor", i), anchor.label(), selected, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.edit(cx, |s| {
+                            let mut next = s.clock.placement.clone();
+                            next.anchor = anchor;
+                            if anchor == ClockAnchor::TopCenter {
+                                next.offset_y = 0;
+                            }
+                            s.clock.apply(ClockCommand::SetClockPlacement(next));
+                        });
+                    },
+                )),
+            );
+        }
+
+        let mut preview_text = div()
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(32. * clock.effective_scale()))
+            .child("25:00");
+        if let Some(family) = clock.font.family() {
+            preview_text = preview_text.font_family(family);
+        }
+        let preview = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .px_5()
+            .py_3()
+            .rounded_xl()
+            .bg(rgb(0x050505))
+            .text_color(rgb(0xffffff))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(0x9ca3af))
+                    .child(format!(
+                        "{} · {} · {}",
+                        clock.style.label(),
+                        clock.font.label(),
+                        clock.placement.anchor.label()
+                    )),
+            )
+            .child(preview_text);
+
+        let offset_x = signed_stepper(cx, p, "clock-ox", clock.placement.offset_x, 8, |s| {
+            &mut s.clock.placement.offset_x
+        });
+        let offset_y = signed_stepper(cx, p, "clock-oy", clock.placement.offset_y, 4, |s| {
+            &mut s.clock.placement.offset_y
+        });
+
+        let reset_btn = chip("clock-reset", "Reset Clock Defaults", false, p).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.edit(cx, |s| s.clock.apply(ClockCommand::ResetClockCustomization));
+            }),
+        );
+
+        group(
+            "Clock",
             vec![
-                row(p, "Focus", "Minutes.", focus),
-                row(p, "Short break", "Minutes.", short),
-                row(p, "Long break", "Minutes.", long),
-                row(p, "Sessions", "Focus sessions before a long break.", cycle),
+                div().p_4().child(preview),
+                row(
+                    p,
+                    "Style",
+                    "Digital, dot matrix, minimal, ring, or analog.",
+                    styles,
+                ),
+                row(p, "Size", "Scale preset for the countdown readout.", sizes),
+                row(p, "Font", "With safe fallback if not installed.", fonts),
+                row(p, "Anchor", "Position inside the timer panel.", anchors),
+                row(
+                    p,
+                    "Nudge X / Y",
+                    "Offset in pixels inside the timer panel.",
+                    div().flex().gap_3().child(offset_x).child(offset_y),
+                ),
+                row(
+                    p,
+                    "Defaults",
+                    "Reset style, font, size, and position.",
+                    reset_btn,
+                ),
             ],
         );
         let auto = switch("auto-start", t.auto_start, p).on_click(cx.listener(|this, _, _, cx| {
@@ -596,6 +867,8 @@ impl Render for SettingsPage {
                     .child(self.reset(cx, p)),
             ),
             Section::Timer => ("Timer", self.timer(cx, p, &s)),
+            Section::Changelog => ("Changelog", self.changelog(p)),
+            Section::About => ("About", self.about(cx, p)),
         };
 
         div()
@@ -753,6 +1026,41 @@ fn switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
 }
 
 /// A quiet button: outlined when `selected`, plain otherwise.
+fn signed_stepper(
+    cx: &mut Context<SettingsPage>,
+    p: Palette,
+    key: &'static str,
+    value: i32,
+    step: i32,
+    field: fn(&mut Settings) -> &mut i32,
+) -> Div {
+    let minus = chip((key, 0usize), "-", true, p).on_click(cx.listener(move |this, _, _, cx| {
+        this.edit(cx, |s| {
+            let v = field(s);
+            *v = v.saturating_sub(step);
+        });
+    }));
+    let plus = chip((key, 1usize), "+", true, p).on_click(cx.listener(move |this, _, _, cx| {
+        this.edit(cx, |s| {
+            let v = field(s);
+            *v = v.saturating_add(step);
+        });
+    }));
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(minus)
+        .child(
+            div()
+                .w(px(40.))
+                .flex()
+                .justify_center()
+                .child(value.to_string()),
+        )
+        .child(plus)
+}
+
 fn chip(id: impl Into<ElementId>, label: &str, selected: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(id)

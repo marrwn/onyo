@@ -110,6 +110,8 @@ impl Render for AppView {
                 ("nav-general", "users", "General", Section::General),
                 ("nav-appearance", "panel", "Appearance", Section::Appearance),
                 ("nav-timer", "clock", "Timer", Section::Timer),
+                ("nav-changelog", "list", "Changelog", Section::Changelog),
+                ("nav-about", "info", "About", Section::About),
             ] {
                 sidebar = sidebar.child(
                     nav_item(id, icon_name, label, current == section, p).on_click(cx.listener(
@@ -283,3 +285,4 @@ fn nav_item(
         .child(icon(name, 18., fg))
         .child(label)
 }
+
