@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, BackgroundKind, PhaseEnd, Timer};
+use studyroom_core::{format_mm_ss, BackgroundKind, Palette, PhaseEnd, Timer};
 
 use crate::model::SettingsModel;
-use crate::ui::{avatar, icon, round_button};
+use crate::music::{app_name, Player};
+use crate::ui::{icon, round_button};
 use crate::wallpaper;
 
 pub struct TimerView {
@@ -18,6 +19,7 @@ pub struct TimerView {
     /// Last text we rendered, so we only repaint when the display changes
     /// (about once per second) instead of on every tick. Keeps idle CPU low.
     shown: String,
+    player: Player,
     /// Processed wallpaper file currently on screen.
     wallpaper: Option<PathBuf>,
     /// (source image, blur) we last asked for.
@@ -49,11 +51,13 @@ impl TimerView {
         .detach();
 
         let config = settings.read(cx).settings.timer.to_config();
+
         let mut view = Self {
             settings,
             timer: Timer::new(config),
             epoch: Instant::now(),
             shown: String::new(),
+            player: Player::new(),
             wallpaper: None,
             wallpaper_key: None,
         };
@@ -79,9 +83,12 @@ impl TimerView {
             return;
         };
 
-        let job = cx
-            .background_executor()
-            .spawn(async move { wallpaper::prepare(source.as_ref(), blur) });
+        let job = cx.background_executor().spawn(async move {
+            wallpaper::prepare(source.as_ref(), blur).map(|path| {
+                let color = wallpaper::dominant(&path);
+                (path, color)
+            })
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |view, cx| {
@@ -90,7 +97,13 @@ impl TimerView {
                     return;
                 }
                 match result {
-                    Ok(path) => view.wallpaper = Some(path),
+                    Ok((path, color)) => {
+                        view.wallpaper = Some(path);
+                        view.settings.update(cx, |model, cx| {
+                            model.wallpaper_color = color;
+                            cx.notify();
+                        });
+                    }
                     Err(e) => {
                         eprintln!("wallpaper: {e}");
                         view.wallpaper = None;
@@ -108,6 +121,9 @@ impl TimerView {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.player.tick() {
+            cx.notify();
+        }
         let now = self.now();
         if let Some(end) = self.timer.update(now) {
             self.on_phase_end(end);
@@ -118,6 +134,135 @@ impl TimerView {
         if label != self.shown {
             cx.notify();
         }
+    }
+
+    fn music_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let white = rgb(0xffffff);
+        let button = |id: &'static str, name: &str| {
+            div()
+                .id(id)
+                .p_1()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.7))
+                .child(icon(name, 18., white))
+        };
+
+        let cover = if let Some(path) = self
+            .player
+            .current
+            .as_ref()
+            .and_then(|c| c.artwork_path.as_ref())
+        {
+            div()
+                .id("music-refresh")
+                .flex()
+                .flex_none()
+                .size(px(56.))
+                .rounded_lg()
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(
+                    img(path.clone())
+                        .size_full()
+                        .rounded_lg()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.player.refresh();
+                    cx.notify();
+                }))
+        } else {
+            div()
+                .id("music-refresh")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(56.))
+                .rounded_lg()
+                .bg(rgb(p.accent))
+                .cursor_pointer()
+                .child(icon("music", 24., rgb(p.on_accent())))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.player.refresh();
+                    cx.notify();
+                }))
+        };
+
+        let controls = div()
+            .flex()
+            .gap_3()
+            .child(
+                button("music-prev", "back").on_click(cx.listener(|this, _, _, cx| {
+                    this.player.step(-1);
+                    cx.notify();
+                })),
+            )
+            .child(
+                button(
+                    "music-play",
+                    if self.player.is_playing() {
+                        "pause"
+                    } else {
+                        "play"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.player.toggle();
+                    cx.notify();
+                })),
+            )
+            .child(
+                button("music-next", "skip").on_click(cx.listener(|this, _, _, cx| {
+                    this.player.step(1);
+                    cx.notify();
+                })),
+            );
+
+        let app_label = self
+            .player
+            .current
+            .as_ref()
+            .map_or_else(|| "System Media".to_string(), |c| app_name(&c.app));
+
+        // Frosted look: soft tint, thin light edge, shadow.
+        div()
+            .absolute()
+            .right_4()
+            .bottom_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgba(0xffffff40))
+            .bg(rgba(0x3a3a3a66))
+            .shadow_lg()
+            .child(cover)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_color(white)
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .text_size(px(14.))
+                            .truncate()
+                            .child(self.player.title()),
+                    )
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .text_size(px(11.))
+                            .opacity(0.75)
+                            .truncate()
+                            .child(app_label),
+                    )
+                    .child(controls),
+            )
     }
 
     fn on_phase_end(&mut self, end: PhaseEnd) {
@@ -139,7 +284,6 @@ impl Render for TimerView {
 
         let running = self.timer.is_running();
         let phase = self.timer.phase().label();
-        let progress = self.timer.progress(now);
 
         // Main panel: surface color, then (optionally) wallpaper and scrim,
         // then the content. Later children paint on top.
@@ -148,16 +292,14 @@ impl Render for TimerView {
             .flex()
             .flex_col()
             .flex_1()
-            .m_2()
+            .mx_2()
+            .mb_2()
             .rounded_xl()
-            .border_4()
-            .border_color(rgb(p.panel_border))
             .bg(rgb(p.surface))
             .items_center()
             .justify_center()
             .gap_4();
 
-        let has_image = self.wallpaper.is_some();
         if let Some(path) = &self.wallpaper {
             // The scrim uses the theme's panel color, so it darkens dark
             // themes and lightens light ones, keeping text readable.
@@ -188,7 +330,7 @@ impl Render for TimerView {
             .items_center()
             .gap_5()
             .child(
-                round_button("reset", "reset", 44., rgba(0x00000055), rgb(p.text)).on_click(
+                round_button("reset", "reset", 44., rgba(0x00000000), rgb(0xffffff)).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.timer.reset();
                         cx.notify();
@@ -200,8 +342,8 @@ impl Render for TimerView {
                     "toggle",
                     if running { "pause" } else { "play" },
                     68.,
-                    rgb(p.accent),
-                    rgb(p.on_accent()),
+                    rgba(0x00000000),
+                    rgb(0xffffff),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     let now = this.now();
@@ -210,7 +352,7 @@ impl Render for TimerView {
                 })),
             )
             .child(
-                round_button("skip", "skip", 44., rgba(0x00000055), rgb(p.text)).on_click(
+                round_button("skip", "skip", 44., rgba(0x00000000), rgb(0xffffff)).on_click(
                     cx.listener(|this, _, _, cx| {
                         let now = this.now();
                         let end = this.timer.skip(now);
@@ -219,6 +361,8 @@ impl Render for TimerView {
                     }),
                 ),
             );
+
+        let badge_color = rgb(if running { p.accent } else { p.muted_text });
 
         panel
             // Phase badge.
@@ -231,85 +375,18 @@ impl Render for TimerView {
                     .py_1()
                     .rounded_full()
                     .bg(rgba(0x00000055))
-                    .child(
-                        div()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(rgb(if running { p.accent } else { p.muted_text })),
-                    )
+                    .child(div().size(px(8.)).rounded_full().bg(badge_color))
                     .child(div().text_size(px(13.)).child(phase)),
             )
             .child(
                 div()
+                    .mt(px(-30.))
                     .text_size(px(140.))
                     .font_weight(FontWeight::BOLD)
                     .child(label),
             )
-            // Progress through the current phase.
-            .child(
-                div()
-                    .w(px(360.))
-                    .h(px(6.))
-                    .rounded_full()
-                    .bg(rgba(0x00000055))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(360. * progress))
-                            .rounded_full()
-                            .bg(rgb(p.accent)),
-                    ),
-            )
             .child(controls)
-            // Bottom-left: avatar roster placeholder (solo for now).
-            .child(
-                div()
-                    .absolute()
-                    .left_4()
-                    .bottom_4()
-                    .flex()
-                    .gap_2()
-                    .child(avatar(0x888888))
-                    .child(avatar(0xaa5555)),
-            )
-            // Bottom-right: mini music card (not wired up yet).
-            .child(
-                div()
-                    .absolute()
-                    .right_4()
-                    .bottom_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(rgba(0x00000088))
-                    .child(
-                        div()
-                            .size(px(52.))
-                            .rounded_lg()
-                            .bg(rgb(p.accent))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("music", 24., rgb(p.on_accent()))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .text_color(rgb(0xffffff))
-                            .child(div().text_size(px(13.)).child("Music coming soon"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .child(icon("back", 16., rgb(0xaaaaaa)))
-                                    .child(icon("play", 16., rgb(0xaaaaaa)))
-                                    .child(icon("skip", 16., rgb(0xaaaaaa))),
-                            ),
-                    ),
-            )
+            // Bottom-right: music card.
+            .child(self.music_card(p, cx))
     }
 }

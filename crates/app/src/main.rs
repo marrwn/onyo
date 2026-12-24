@@ -1,8 +1,10 @@
 //! Boot only. Everything else lives in the modules below.
+#![windows_subsystem = "windows"]
 
 mod app;
 mod assets;
 mod model;
+mod music;
 mod settings_view;
 mod timer_view;
 mod ui;
@@ -18,9 +20,25 @@ fn main() {
             // Must run before any component is used.
             gpui_kit::init(cx);
 
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| app::AppView::new(window, cx))
-            })
-            .detach_and_log_err(cx);
+            // Opened directly (not through the kit's wrapper, which paints an
+            // opaque background and would hide the glass effect).
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("flo".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.), px(600.)),
+                    cx,
+                ))),
+
+                window_min_size: Some(size(px(900.), px(600.))),
+                ..Default::default()
+            };
+            cx.open_window(options, |_, cx| cx.new(|cx| app::AppView::new(cx)))
+                .detach_and_log_err(cx);
         });
 }

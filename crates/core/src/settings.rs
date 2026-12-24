@@ -172,10 +172,47 @@ impl Default for Background {
 }
 
 /// Small UI state worth remembering between launches.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
+    /// True when the sidebar is hidden.
     pub sidebar_collapsed: bool,
+    /// Blurred, translucent sidebar.
+    pub glass: bool,
+    /// Derive the UI colors from the wallpaper.
+    pub wallpaper_colors: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub mode: Mode,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Empty means the system default font.
+    pub font: String,
+    pub font_size: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            sidebar_collapsed: false,
+            glass: true,
+            wallpaper_colors: false,
+            mode: Mode::System,
+            name: String::new(),
+            avatar: None,
+            font: String::new(),
+            font_size: 15,
+        }
+    }
 }
 
 // ------------------------------------------------------------- top level ----
@@ -238,6 +275,7 @@ impl Settings {
         t.long_break_minutes = t.long_break_minutes.clamp(1, 240);
         t.sessions_per_cycle = t.sessions_per_cycle.clamp(1, 12);
 
+        self.ui.font_size = self.ui.font_size.clamp(12, 20);
         self.background.dim = self.background.dim.min(100);
         self.background.blur = self.background.blur.min(40);
 

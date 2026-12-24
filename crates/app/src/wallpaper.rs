@@ -33,6 +33,25 @@ pub fn import(source: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// The wallpaper's main color. Colorful pixels count more than gray ones,
+/// so a mostly white photo with blue sky still comes out blue.
+pub fn dominant(path: &Path) -> Option<u32> {
+    let small = image::open(path).ok()?.thumbnail(48, 48).to_rgb8();
+    let (mut sum, mut total) = ([0u64; 3], 0u64);
+    for px in small.pixels() {
+        let [r, g, b] = px.0;
+        let weight = u64::from(r.max(g).max(b) - r.min(g).min(b)) + 8;
+        for (acc, v) in sum.iter_mut().zip([r, g, b]) {
+            *acc += u64::from(v) * weight;
+        }
+        total += weight;
+    }
+    if total == 0 {
+        return None;
+    }
+    Some(sum.iter().fold(0u32, |c, v| (c << 8) | (v / total) as u32))
+}
+
 /// Returns a cached JPEG of `source` at display size with `blur` applied.
 /// Slow on first call: run it on a background thread.
 pub fn prepare(source: &Path, blur: u32) -> Result<PathBuf, String> {

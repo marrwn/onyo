@@ -16,3 +16,11 @@ directories = "5"
 image = "0.25"
 rfd = "0.15"
 anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_System_Com",
+] }
