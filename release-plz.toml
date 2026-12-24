@@ -1,0 +1,18 @@
+[workspace]
+git_only = true
+publish = false
+semver_check = false
+release_always = false
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
+
+[[package]]
+name = "app"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["core", "network"]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_draft = true   # hidden from the updater until files are uploaded
