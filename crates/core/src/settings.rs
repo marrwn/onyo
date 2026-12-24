@@ -19,14 +19,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::theme::CustomTheme;
 use crate::timer::Config;
 
 /// Bump when the file format changes in a way old apps cannot read.
-pub const CURRENT_VERSION: u32 = 1;
+pub const CURRENT_VERSION: u32 = 2;
 
 /// Deserialize `T`, but fall back to `T::default()` if the value is invalid
 /// (for example an enum variant this version of the app doesn't know).
-fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -99,8 +100,7 @@ impl TimerSettings {
     }
 }
 
-/// Theme preset plus optional per-color overrides ("#rrggbb").
-/// `None` means "use the preset's color".
+/// The selected theme: a fixed preset, or one of the user's custom themes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -108,12 +108,17 @@ pub struct Appearance {
     pub theme: ThemePreset,
     #[serde(deserialize_with = "lenient")]
     pub font: FontChoice,
+    /// `Some(id)` when a custom theme is selected.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub accent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub surface: Option<String>,
+    pub active_custom: Option<u32>,
+    /// Read from version 1 files only, then migrated to a custom theme.
+    #[serde(skip_serializing)]
+    pub(crate) accent: Option<String>,
+    #[serde(skip_serializing)]
+    pub(crate) text: Option<String>,
+    #[serde(skip_serializing)]
+    pub(crate) surface: Option<String>,
+    pub custom_themes: Vec<CustomTheme>,
 }
 
 impl Default for Appearance {
@@ -121,9 +126,11 @@ impl Default for Appearance {
         Self {
             theme: ThemePreset::default(),
             font: FontChoice::default(),
+            active_custom: None,
             accent: None,
             text: None,
             surface: None,
+            custom_themes: Vec::new(),
         }
     }
 }
@@ -235,16 +242,21 @@ impl Settings {
         self.background.blur = self.background.blur.min(40);
 
         for slot in [
-            &mut self.appearance.accent,
-            &mut self.appearance.text,
-            &mut self.appearance.surface,
             &mut self.background.color,
             &mut self.background.gradient_from,
             &mut self.background.gradient_to,
         ] {
-            if slot.as_deref().is_some_and(|s| parse_hex_color(s).is_none()) {
+            if slot
+                .as_deref()
+                .is_some_and(|s| parse_hex_color(s).is_none())
+            {
                 *slot = None;
             }
+        }
+
+        self.appearance.migrate_overrides();
+        if self.appearance.active_theme().is_none() {
+            self.appearance.active_custom = None;
         }
 
         if self.version < CURRENT_VERSION {
@@ -320,7 +332,10 @@ pub fn parse_hex_color(s: &str) -> Option<u32> {
 
 /// "settings.toml" + "bak" -> "settings.toml.bak" (same directory).
 fn aside_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(".");
     name.push(suffix);
     path.with_file_name(name)
@@ -417,8 +432,11 @@ mod tests {
         let s = Settings::from_toml_str(text).unwrap();
         assert_eq!(s.timer.focus_minutes, 1);
         assert_eq!(s.timer.sessions_per_cycle, 12);
+        // Old-style overrides become a custom theme; the bad one is dropped.
         assert_eq!(s.appearance.accent, None);
-        assert_eq!(s.appearance.text.as_deref(), Some("#E8B04A"));
+        assert_eq!(s.appearance.text, None);
+        assert_eq!(s.appearance.custom_themes[0].text, "#E8B04A");
+        assert_eq!(s.appearance.active_custom, Some(1));
         assert_eq!(s.background.dim, 100);
         assert_eq!(s.background.blur, 40);
     }
@@ -489,7 +507,7 @@ mod tests {
         s.timer.focus_minutes = 50;
         s.appearance.theme = ThemePreset::MutedSage;
         s.appearance.font = FontChoice::Rounded;
-        s.appearance.accent = Some("#112233".to_string());
+        s.appearance.fork_current();
         s.background.kind = BackgroundKind::Image;
         s.background.image_path = Some("/tmp/wall.png".to_string());
         s.background.dim = 60;

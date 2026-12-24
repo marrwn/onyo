@@ -78,12 +78,16 @@ pub struct Timer {
     /// `Some(clock reading)` while running, `None` while idle/paused.
     running_since: Option<Duration>,
     completed_focus: u32,
+    /// Full length of the CURRENT phase, fixed when the phase began, so that
+    /// changing settings mid-phase can't distort its session report.
+    planned: Duration,
 }
 
 impl Timer {
     pub fn new(config: Config) -> Self {
         Self {
             remaining_at_anchor: config.duration_of(Phase::Focus),
+            planned: config.duration_of(Phase::Focus),
             config,
             phase: Phase::Focus,
             running_since: None,
@@ -119,6 +123,15 @@ impl Timer {
         }
     }
 
+    /// How far through the current phase we are, 0.0 to 1.0.
+    pub fn progress(&self, now: Duration) -> f32 {
+        if self.planned.is_zero() {
+            return 0.0;
+        }
+        let left = self.remaining(now).as_secs_f32() / self.planned.as_secs_f32();
+        (1.0 - left).clamp(0.0, 1.0)
+    }
+
     pub fn start(&mut self, now: Duration) {
         if self.running_since.is_none() {
             self.running_since = Some(now);
@@ -142,8 +155,20 @@ impl Timer {
 
     /// Restart the current phase from its full duration, paused.
     pub fn reset(&mut self) {
-        self.remaining_at_anchor = self.config.duration_of(self.phase);
+        self.planned = self.config.duration_of(self.phase);
+        self.remaining_at_anchor = self.planned;
         self.running_since = None;
+    }
+
+    /// Apply new durations. An untouched phase updates immediately; a phase
+    /// that is running or paused part-way keeps its length, and the new
+    /// values apply from the next phase (or after `reset`).
+    pub fn set_config(&mut self, config: Config) {
+        let untouched = self.running_since.is_none() && self.remaining_at_anchor == self.planned;
+        self.config = config;
+        if untouched {
+            self.reset();
+        }
     }
 
     /// Call regularly. Returns `Some` exactly once when a running phase hits zero.
@@ -164,7 +189,7 @@ impl Timer {
     }
 
     fn finish_phase(&mut self, now: Duration, completed: bool) -> PhaseEnd {
-        let planned = self.config.duration_of(self.phase);
+        let planned = self.planned;
         let focused = if completed {
             planned
         } else {
@@ -192,7 +217,8 @@ impl Timer {
         };
 
         self.phase = next;
-        self.remaining_at_anchor = self.config.duration_of(next);
+        self.planned = self.config.duration_of(next);
+        self.remaining_at_anchor = self.planned;
         self.running_since = None;
         ended
     }
@@ -325,6 +351,34 @@ mod tests {
         t.reset();
         assert!(!t.is_running());
         assert_eq!(t.remaining(s(300)), min(25));
+    }
+
+    #[test]
+    fn new_config_applies_at_once_to_an_untouched_phase() {
+        let mut t = Timer::new(Config::default());
+        t.set_config(Config { focus: min(50), ..Config::default() });
+        assert_eq!(t.remaining(s(0)), min(50));
+    }
+
+    #[test]
+    fn new_config_does_not_distort_a_phase_in_progress() {
+        let mut t = Timer::new(Config::default());
+        t.start(s(0));
+        t.pause(s(600));
+        t.set_config(Config { focus: min(50), ..Config::default() });
+        assert_eq!(t.remaining(s(600)), min(15));
+        let end = t.skip(s(600));
+        assert_eq!(end.planned, min(25));
+        assert_eq!(end.focused, min(10));
+    }
+
+    #[test]
+    fn progress_runs_from_zero_to_one() {
+        let mut t = Timer::new(Config::default());
+        assert_eq!(t.progress(s(0)), 0.0);
+        t.start(s(0));
+        assert!((t.progress(s(750)) - 0.5).abs() < 0.001);
+        assert_eq!(t.progress(s(9999)), 1.0);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! The Home page: the focus timer panel.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use studyroom_core::{format_mm_ss, PhaseEnd, Timer};
+use studyroom_core::{format_mm_ss, BackgroundKind, PhaseEnd, Timer};
 
 use crate::model::SettingsModel;
-use crate::ui::{avatar, pill};
+use crate::ui::{avatar, icon, round_button};
+use crate::wallpaper;
 
 pub struct TimerView {
     settings: Entity<SettingsModel>,
@@ -16,12 +18,22 @@ pub struct TimerView {
     /// Last text we rendered, so we only repaint when the display changes
     /// (about once per second) instead of on every tick. Keeps idle CPU low.
     shown: String,
+    /// Processed wallpaper file currently on screen.
+    wallpaper: Option<PathBuf>,
+    /// (source image, blur) we last asked for.
+    wallpaper_key: Option<(String, u32)>,
 }
 
 impl TimerView {
     pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
-        // Repaint when settings change (e.g. a new theme).
-        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // Apply new durations and repaint when settings change.
+        cx.observe(&settings, |view, settings, cx| {
+            let config = settings.read(cx).settings.timer.to_config();
+            view.timer.set_config(config);
+            view.refresh_wallpaper(cx);
+            cx.notify();
+        })
+        .detach();
 
         // Background loop: poll 5x per second, repaint only when needed.
         // It keeps running while another page is showing, so the timer
@@ -37,12 +49,58 @@ impl TimerView {
         .detach();
 
         let config = settings.read(cx).settings.timer.to_config();
-        Self {
+        let mut view = Self {
             settings,
             timer: Timer::new(config),
             epoch: Instant::now(),
             shown: String::new(),
+            wallpaper: None,
+            wallpaper_key: None,
+        };
+        view.refresh_wallpaper(cx);
+        view
+    }
+
+    /// Re-process the wallpaper in the background if image or blur changed.
+    fn refresh_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let key = {
+            let bg = &self.settings.read(cx).settings.background;
+            match (bg.kind, &bg.image_path) {
+                (BackgroundKind::Image, Some(path)) => Some((path.clone(), bg.blur)),
+                _ => None,
+            }
+        };
+        if key == self.wallpaper_key {
+            return;
         }
+        self.wallpaper_key = key.clone();
+        let Some((source, blur)) = key.clone() else {
+            self.wallpaper = None;
+            return;
+        };
+
+        let job = cx
+            .background_executor()
+            .spawn(async move { wallpaper::prepare(source.as_ref(), blur) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |view, cx| {
+                // Ignore results that a newer choice has replaced.
+                if view.wallpaper_key != key {
+                    return;
+                }
+                match result {
+                    Ok(path) => view.wallpaper = Some(path),
+                    Err(e) => {
+                        eprintln!("wallpaper: {e}");
+                        view.wallpaper = None;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn now(&self) -> Duration {
@@ -70,7 +128,10 @@ impl TimerView {
 
 impl Render for TimerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.settings.read(cx).palette();
+        let (p, dim) = {
+            let model = self.settings.read(cx);
+            (model.palette(), model.settings.background.dim)
+        };
 
         let now = self.now();
         let label = format_mm_ss(self.timer.remaining(now));
@@ -78,10 +139,11 @@ impl Render for TimerView {
 
         let running = self.timer.is_running();
         let phase = self.timer.phase().label();
+        let progress = self.timer.progress(now);
 
-        // Main panel. The wallpaper (step D) will go behind the children;
-        // for now it's the preset's surface color.
-        div()
+        // Main panel: surface color, then (optionally) wallpaper and scrim,
+        // then the content. Later children paint on top.
+        let mut panel = div()
             .relative()
             .flex()
             .flex_col()
@@ -93,47 +155,112 @@ impl Render for TimerView {
             .bg(rgb(p.surface))
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap_4();
+
+        let has_image = self.wallpaper.is_some();
+        if let Some(path) = &self.wallpaper {
+            // The scrim uses the theme's panel color, so it darkens dark
+            // themes and lightens light ones, keeping text readable.
+            let scrim = (p.surface << 8) | (dim * 255 / 100);
+            panel = panel
+                .child(
+                    img(path.clone())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .bg(rgba(scrim)),
+                );
+        }
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap_5()
             .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(p.muted_text))
-                    .child(phase),
+                round_button("reset", "reset", 44., rgba(0x00000055), rgb(p.text)).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.timer.reset();
+                        cx.notify();
+                    }),
+                ),
             )
             .child(
-                div()
-                    .text_size(px(120.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(label),
+                round_button(
+                    "toggle",
+                    if running { "pause" } else { "play" },
+                    68.,
+                    rgb(p.accent),
+                    rgb(p.on_accent()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let now = this.now();
+                    this.timer.toggle(now);
+                    cx.notify();
+                })),
             )
+            .child(
+                round_button("skip", "skip", 44., rgba(0x00000055), rgb(p.text)).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        let now = this.now();
+                        let end = this.timer.skip(now);
+                        this.on_phase_end(end);
+                        cx.notify();
+                    }),
+                ),
+            );
+
+        panel
+            // Phase badge.
             .child(
                 div()
                     .flex()
-                    .gap_3()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgba(0x00000055))
                     .child(
-                        pill(
-                            "toggle",
-                            if running { "Pause" } else { "Start" },
-                            rgb(p.accent),
-                            rgb(p.on_accent()),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let now = this.now();
-                            this.timer.toggle(now);
-                            cx.notify();
-                        })),
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(rgb(if running { p.accent } else { p.muted_text })),
                     )
+                    .child(div().text_size(px(13.)).child(phase)),
+            )
+            .child(
+                div()
+                    .text_size(px(140.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(label),
+            )
+            // Progress through the current phase.
+            .child(
+                div()
+                    .w(px(360.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(rgba(0x00000055))
                     .child(
-                        pill("skip", "Skip", rgba(0x00000040), rgb(p.text)).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let now = this.now();
-                                let end = this.timer.skip(now);
-                                this.on_phase_end(end);
-                                cx.notify();
-                            }),
-                        ),
+                        div()
+                            .h_full()
+                            .w(px(360. * progress))
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
                     ),
             )
+            .child(controls)
             // Bottom-left: avatar roster placeholder (solo for now).
             .child(
                 div()
@@ -145,19 +272,44 @@ impl Render for TimerView {
                     .child(avatar(0x888888))
                     .child(avatar(0xaa5555)),
             )
-            // Bottom-right: mini music player placeholder.
+            // Bottom-right: mini music card (not wired up yet).
             .child(
                 div()
                     .absolute()
                     .right_4()
                     .bottom_4()
-                    .w(px(240.))
-                    .h(px(72.))
-                    .rounded_lg()
-                    .bg(rgba(0x00000066))
-                    .text_color(rgb(p.muted_text))
-                    .p_2()
-                    .child("Music (milestone 8)"),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(rgba(0x00000088))
+                    .child(
+                        div()
+                            .size(px(52.))
+                            .rounded_lg()
+                            .bg(rgb(p.accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("music", 24., rgb(p.on_accent()))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_color(rgb(0xffffff))
+                            .child(div().text_size(px(13.)).child("Music coming soon"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(icon("back", 16., rgb(0xaaaaaa)))
+                                    .child(icon("play", 16., rgb(0xaaaaaa)))
+                                    .child(icon("skip", 16., rgb(0xaaaaaa))),
+                            ),
+                    ),
             )
     }
 }

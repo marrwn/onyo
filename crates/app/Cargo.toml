@@ -13,3 +13,6 @@ studyroom-core = { path = "../core" }
 # you end up on; GPUI changes quickly.
 gpui-kit = "1"
 directories = "5"
+image = "0.25"
+rfd = "0.15"
+anyhow = "1"

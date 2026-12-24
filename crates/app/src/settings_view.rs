@@ -1,735 +1,511 @@
-//! The Settings page.
-//!
-//! Every option of `settings.toml` is editable here and saved immediately
-//! through [`SettingsModel::edit`]. Numeric values use steppers; colors and
-//! the wallpaper path use text inputs. Blank color inputs mean "use the
-//! preset color" (the file omits the key).
+//! The Settings page. Controls are built from plain divs so they follow our
+//! palette. Every change goes through `SettingsModel::edit`.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
+use std::path::Path;
+
 use gpui_kit::*;
-use studyroom_core::{BackgroundKind, FontChoice, Palette, Settings, ThemePreset};
+use studyroom_core::{
+    color_grid, contrast_ratio, role_of, BackgroundKind, ColorRole, Palette, Settings, ThemePreset,
+};
 
 use crate::model::SettingsModel;
+use crate::wallpaper;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Appearance,
+    Background,
+    Timer,
+    Interface,
+}
 
 pub struct SettingsPage {
     settings: Entity<SettingsModel>,
-    inputs: TextInputs,
-}
-
-struct TextInputs {
-    accent: Entity<InputState>,
-    text: Entity<InputState>,
-    surface: Entity<InputState>,
-    background_color: Entity<InputState>,
-    gradient_from: Entity<InputState>,
-    gradient_to: Entity<InputState>,
-    image_path: Entity<InputState>,
+    section: Section,
+    /// Which color of the custom theme the picker edits.
+    role: ColorRole,
+    /// Destructive actions need a second click.
+    confirm_reset: bool,
+    confirm_delete: bool,
+    message: Option<String>,
 }
 
 impl SettingsPage {
-    pub fn new(
-        settings: Entity<SettingsModel>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        Self {
+            settings,
+            section: Section::Appearance,
+            role: ColorRole::Accent,
+            confirm_reset: false,
+            confirm_delete: false,
+            message: None,
+        }
+    }
 
-        let snapshot = settings.read(cx).settings.clone();
-        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        self.settings.update(cx, |model, cx| model.edit(cx, change));
+    }
 
-        let inputs = TextInputs {
-            accent: text_input(
-                window,
-                cx,
-                text(&snapshot.appearance.accent),
-                "#e8b04a (blank = preset)",
-            ),
-            text: text_input(
-                window,
-                cx,
-                text(&snapshot.appearance.text),
-                "#ffffff (blank = preset)",
-            ),
-            surface: text_input(
-                window,
-                cx,
-                text(&snapshot.appearance.surface),
-                "#3a2f1e (blank = preset)",
-            ),
-            background_color: text_input(window, cx, text(&snapshot.background.color), "#1e1e1e"),
-            gradient_from: text_input(
-                window,
-                cx,
-                text(&snapshot.background.gradient_from),
-                "#1e1e1e",
-            ),
-            gradient_to: text_input(
-                window,
-                cx,
-                text(&snapshot.background.gradient_to),
-                "#3a2f1e",
-            ),
-            image_path: text_input(
-                window,
-                cx,
-                text(&snapshot.background.image_path),
-                "C:\\Pictures\\wallpaper.png",
-            ),
+    fn tab(
+        &self,
+        cx: &mut Context<Self>,
+        p: Palette,
+        label: &'static str,
+        section: Section,
+    ) -> Stateful<Div> {
+        chip(label, label, self.section == section, p).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.section = section;
+                this.confirm_reset = false;
+                this.confirm_delete = false;
+                cx.notify();
+            },
+        ))
+    }
+
+    // ------------------------------------------------------- appearance ----
+
+    fn appearance(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let a = &s.appearance;
+
+        let mut presets = div().flex().flex_wrap().gap_3();
+        for (i, preset) in ThemePreset::ALL.into_iter().enumerate() {
+            let selected = a.active_custom.is_none() && a.theme == preset;
+            presets = presets.child(
+                theme_card(
+                    ("preset", i),
+                    preset.label(),
+                    preset.palette(),
+                    selected,
+                    p.accent,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_delete = false;
+                    this.edit(cx, |s| s.appearance.select_preset(preset));
+                })),
+            );
+        }
+
+        let mut mine = div().flex().flex_wrap().gap_3();
+        for theme in &a.custom_themes {
+            let id = theme.id;
+            let selected = a.active_custom == Some(id);
+            mine = mine.child(
+                theme_card(
+                    ("custom", id as usize),
+                    &theme.name,
+                    theme.palette(),
+                    selected,
+                    p.accent,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_delete = false;
+                    this.edit(cx, |s| s.appearance.select_custom(id));
+                })),
+            );
+        }
+
+        let fork =
+            chip("fork", "Fork current theme", false, p).on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_delete = false;
+                this.edit(cx, |s| {
+                    s.appearance.fork_current();
+                });
+            }));
+
+        let mut body = column()
+            .child(heading("Themes", p))
+            .child(presets)
+            .child(heading("My themes", p))
+            .child(mine)
+            .child(div().flex().child(fork));
+
+        if a.active_custom.is_none() {
+            return body.child(heading(
+                "Presets are fixed. Fork one to change its colors.",
+                p,
+            ));
+        }
+
+        let mut roles = div().flex().flex_wrap().gap_2();
+        for (i, role) in ColorRole::ALL.into_iter().enumerate() {
+            roles = roles.child(
+                chip(("role", i), role.label(), self.role == role, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.role = role;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        let role = self.role;
+        let current = role_of(p, role);
+        let adjust = |cx: &mut Context<Self>, id: &'static str, label: &str, percent: i32| {
+            chip(id, label, false, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.edit(cx, |s| s.appearance.shade_color(role, percent));
+            }))
         };
 
-        bind_input(settings.clone(), &inputs.accent, cx, |s, v| {
-            s.appearance.accent = v
-        });
-        bind_input(settings.clone(), &inputs.text, cx, |s, v| {
-            s.appearance.text = v
-        });
-        bind_input(settings.clone(), &inputs.surface, cx, |s, v| {
-            s.appearance.surface = v
-        });
-        bind_input(settings.clone(), &inputs.background_color, cx, |s, v| {
-            s.background.color = v
-        });
-        bind_input(settings.clone(), &inputs.gradient_from, cx, |s, v| {
-            s.background.gradient_from = v
-        });
-        bind_input(settings.clone(), &inputs.gradient_to, cx, |s, v| {
-            s.background.gradient_to = v
-        });
-        bind_input(settings.clone(), &inputs.image_path, cx, |s, v| {
-            s.background.image_path = v
-        });
+        let mut grid = div().flex().flex_col().gap_1();
+        for (r, row) in color_grid().into_iter().enumerate() {
+            let mut line = div().flex().gap_1();
+            for (c, color) in row.into_iter().enumerate() {
+                line = line.child(
+                    div()
+                        .id(("swatch", r * 100 + c))
+                        .size(px(22.))
+                        .rounded_md()
+                        .bg(rgb(color))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |s| s.appearance.set_color(role, color));
+                        })),
+                );
+            }
+            grid = grid.child(line);
+        }
 
-        Self { settings, inputs }
+        let delete_label = if self.confirm_delete {
+            "Click again to delete"
+        } else {
+            "Delete this theme"
+        };
+
+        body = body
+            .child(heading("Edit colors", p))
+            .child(roles)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(p.text))
+                            .bg(rgb(current)),
+                    )
+                    .child(format!("#{current:06x}"))
+                    .child(adjust(cx, "darker", "Darker", -8))
+                    .child(adjust(cx, "lighter", "Lighter", 8)),
+            )
+            .child(grid);
+
+        if contrast_ratio(p.text, p.surface) < 4.5 {
+            body = body.child("Heads up: the text color is hard to read on the panel color.");
+        }
+
+        body.child(div().flex().child(
+            chip("delete", delete_label, self.confirm_delete, p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.confirm_delete {
+                        this.edit(cx, |s| s.appearance.delete_active());
+                    }
+                    this.confirm_delete = !this.confirm_delete;
+                    cx.notify();
+                },
+            )),
+        ))
+    }
+
+    // ------------------------------------------------------- background ----
+
+    fn choose_image(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+                .await
+            else {
+                return; // cancelled
+            };
+            let imported = wallpaper::import(file.path());
+            this.update(cx, |page, cx| {
+                match imported {
+                    Ok(path) => {
+                        page.message = None;
+                        let path = path.to_string_lossy().into_owned();
+                        page.edit(cx, move |s| {
+                            s.background.kind = BackgroundKind::Image;
+                            s.background.image_path = Some(path);
+                        });
+                    }
+                    Err(e) => page.message = Some(format!("Could not use that image: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn background(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let bg = &s.background;
+        let has_image = bg.kind == BackgroundKind::Image && bg.image_path.is_some();
+        let status = match &bg.image_path {
+            Some(path) if has_image && Path::new(path).exists() => "Wallpaper is on.",
+            Some(_) if has_image => "The image file is missing. Choose another.",
+            _ => "No wallpaper.",
+        };
+
+        let choose = chip("choose", "Choose image", false, p)
+            .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx)));
+        let remove = chip("remove", "Remove", false, p).on_click(cx.listener(|this, _, _, cx| {
+            this.edit(cx, |s| {
+                s.background.kind = BackgroundKind::Solid;
+                s.background.image_path = None;
+            });
+        }));
+
+        let mut body = column()
+            .child(heading("Wallpaper", p))
+            .child(status)
+            .child(div().flex().gap_2().child(choose).child(remove))
+            .child(heading("Readability", p))
+            .child(self.stepper(cx, p, "dim", "Dim (%)", bg.dim, 5, |s| {
+                &mut s.background.dim
+            }))
+            .child(self.stepper(cx, p, "blur", "Blur", bg.blur, 4, |s| {
+                &mut s.background.blur
+            }));
+        if let Some(message) = &self.message {
+            body = body.child(message.clone());
+        }
+        body
+    }
+
+    // ------------------------------------------------- timer, interface ----
+
+    #[allow(clippy::too_many_arguments)]
+    fn stepper(
+        &self,
+        cx: &mut Context<Self>,
+        p: Palette,
+        key: &'static str,
+        label: &'static str,
+        value: u32,
+        step: i32,
+        field: fn(&mut Settings) -> &mut u32,
+    ) -> Div {
+        let mut button = |index: usize, text: &'static str, delta: i32| {
+            chip((key, index), text, false, p).on_click(cx.listener(move |this, _, _, cx| {
+                // Out-of-range results are clamped by Settings::sanitize.
+                this.edit(cx, |s| {
+                    let v = field(s);
+                    *v = v.saturating_add_signed(delta);
+                });
+            }))
+        };
+        let minus = button(0, "-", -step);
+        let plus = button(1, "+", step);
+
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().w(px(200.)).child(label))
+            .child(minus)
+            .child(
+                div()
+                    .w(px(48.))
+                    .flex()
+                    .justify_center()
+                    .child(value.to_string()),
+            )
+            .child(plus)
+    }
+
+    fn timer(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let t = &s.timer;
+        column()
+            .child(heading("Lengths in minutes", p))
+            .child(
+                self.stepper(cx, p, "focus", "Focus", t.focus_minutes, 5, |s| {
+                    &mut s.timer.focus_minutes
+                }),
+            )
+            .child(self.stepper(
+                cx,
+                p,
+                "short",
+                "Short break",
+                t.short_break_minutes,
+                1,
+                |s| &mut s.timer.short_break_minutes,
+            ))
+            .child(
+                self.stepper(cx, p, "long", "Long break", t.long_break_minutes, 5, |s| {
+                    &mut s.timer.long_break_minutes
+                }),
+            )
+            .child(self.stepper(
+                cx,
+                p,
+                "cycle",
+                "Sessions before long break",
+                t.sessions_per_cycle,
+                1,
+                |s| &mut s.timer.sessions_per_cycle,
+            ))
+            .child(heading("A phase already in progress keeps its length.", p))
+    }
+
+    fn interface(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let collapsed = s.ui.sidebar_collapsed;
+        let reset_label = if self.confirm_reset {
+            "Click again to reset"
+        } else {
+            "Reset settings (keeps my themes)"
+        };
+        column()
+            .child(heading("Sidebar", p))
+            .child(
+                div().flex().child(
+                    chip(
+                        "collapsed",
+                        if collapsed { "Collapsed" } else { "Expanded" },
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(cx, |s| s.ui.sidebar_collapsed = !s.ui.sidebar_collapsed);
+                    })),
+                ),
+            )
+            .child(heading("Defaults", p))
+            .child(
+                div()
+                    .flex()
+                    .child(chip("reset", reset_label, self.confirm_reset, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if this.confirm_reset {
+                                this.edit(cx, |s| {
+                                    let mine = std::mem::take(&mut s.appearance.custom_themes);
+                                    *s = Settings::default();
+                                    s.appearance.custom_themes = mine;
+                                });
+                            }
+                            this.confirm_reset = !this.confirm_reset;
+                            cx.notify();
+                        }),
+                    )),
+            )
     }
 }
 
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (p, settings) = {
+        let (p, s) = {
             let model = self.settings.read(cx);
             (model.palette(), model.settings.clone())
         };
 
-        let accent_swatch = parse_or(settings.appearance.accent.as_deref(), p.accent);
-        let text_swatch = parse_or(settings.appearance.text.as_deref(), p.text);
-        let surface_swatch = parse_or(settings.appearance.surface.as_deref(), p.surface);
-        let bg_swatch = parse_or(settings.background.color.as_deref(), p.window_bg);
-        let gradient_from_swatch =
-            parse_or(settings.background.gradient_from.as_deref(), p.window_bg);
-        let gradient_to_swatch = parse_or(settings.background.gradient_to.as_deref(), p.accent);
+        let tabs = div()
+            .flex()
+            .gap_2()
+            .child(self.tab(cx, p, "Appearance", Section::Appearance))
+            .child(self.tab(cx, p, "Background", Section::Background))
+            .child(self.tab(cx, p, "Timer", Section::Timer))
+            .child(self.tab(cx, p, "Interface", Section::Interface));
 
-        let timer_rows = vec![
-            setting_row(
-                "Focus length",
-                "1-240 minutes",
-                stepper(
-                    "focus-minutes",
-                    settings.timer.focus_minutes,
-                    "min",
-                    5,
-                    1,
-                    240,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.timer.focus_minutes = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Short break",
-                "1-240 minutes",
-                stepper(
-                    "short-break",
-                    settings.timer.short_break_minutes,
-                    "min",
-                    1,
-                    1,
-                    240,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.timer.short_break_minutes = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Long break",
-                "1-240 minutes",
-                stepper(
-                    "long-break",
-                    settings.timer.long_break_minutes,
-                    "min",
-                    5,
-                    1,
-                    240,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.timer.long_break_minutes = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Sessions per cycle",
-                "1-12 focus sessions before a long break",
-                stepper(
-                    "sessions-per-cycle",
-                    settings.timer.sessions_per_cycle,
-                    "",
-                    1,
-                    1,
-                    12,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.timer.sessions_per_cycle = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-        ];
-
-        let appearance_rows = vec![
-            setting_row(
-                "Theme",
-                "Base preset for every color",
-                theme_picker(settings.appearance.theme, self.settings.clone(), p),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Font",
-                "Bundled font family",
-                font_picker(settings.appearance.font, self.settings.clone(), p),
-                p,
-            )
-            .into_any_element(),
-            color_row(
-                "Accent color",
-                "Buttons and highlights (hex)",
-                self.inputs.accent.clone(),
-                accent_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.appearance.accent = None,
-            )
-            .into_any_element(),
-            color_row(
-                "Text color",
-                "Primary text (hex)",
-                self.inputs.text.clone(),
-                text_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.appearance.text = None,
-            )
-            .into_any_element(),
-            color_row(
-                "Surface color",
-                "Panels and cards (hex)",
-                self.inputs.surface.clone(),
-                surface_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.appearance.surface = None,
-            )
-            .into_any_element(),
-        ];
-
-        let background_rows = vec![
-            setting_row(
-                "Kind",
-                "Solid color, gradient or wallpaper image",
-                kind_picker(settings.background.kind, self.settings.clone(), p),
-                p,
-            )
-            .into_any_element(),
-            color_row(
-                "Solid color",
-                "Used when kind = solid (hex)",
-                self.inputs.background_color.clone(),
-                bg_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.background.color = None,
-            )
-            .into_any_element(),
-            color_row(
-                "Gradient from",
-                "Top/left stop (hex)",
-                self.inputs.gradient_from.clone(),
-                gradient_from_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.background.gradient_from = None,
-            )
-            .into_any_element(),
-            color_row(
-                "Gradient to",
-                "Bottom/right stop (hex)",
-                self.inputs.gradient_to.clone(),
-                gradient_to_swatch,
-                p,
-                self.settings.clone(),
-                |s| s.background.gradient_to = None,
-            )
-            .into_any_element(),
-            setting_row(
-                "Wallpaper image",
-                "Local file path (used when kind = image)",
-                Input::new(&self.inputs.image_path)
-                    .w(px(220.))
-                    .text_size(px(13.))
-                    .text_color(rgb(p.text))
-                    .bg(rgb(p.rail_bg))
-                    .border_color(rgb(p.panel_border)),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Dim",
-                "Darkening layer, 0-100%",
-                stepper(
-                    "dim",
-                    settings.background.dim,
-                    "%",
-                    5,
-                    0,
-                    100,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.background.dim = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-            setting_row(
-                "Blur",
-                "Blur radius, 0-40 px",
-                stepper(
-                    "blur",
-                    settings.background.blur,
-                    "px",
-                    1,
-                    0,
-                    40,
-                    p,
-                    self.settings.clone(),
-                    |s, v| s.background.blur = v,
-                ),
-                p,
-            )
-            .into_any_element(),
-        ];
-
-        let ui_rows = vec![setting_row(
-            "Collapse sidebar",
-            "Remembered between launches",
-            Switch::new("sidebar-collapsed")
-                .checked(settings.ui.sidebar_collapsed)
-                .on_click({
-                    let settings = self.settings.clone();
-                    move |checked, _, cx| {
-                        let checked = *checked;
-                        settings.update(cx, |model, cx| {
-                            model.edit(cx, |s| s.ui.sidebar_collapsed = checked)
-                        });
-                    }
-                }),
-            p,
-        )
-        .into_any_element()];
+        let body = match self.section {
+            Section::Appearance => self.appearance(cx, p, &s),
+            Section::Background => self.background(cx, p, &s),
+            Section::Timer => self.timer(cx, p, &s),
+            Section::Interface => self.interface(cx, p, &s),
+        };
 
         div()
+            .id("settings-scroll")
             .flex()
             .flex_col()
             .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .m_2()
-            .overflow_hidden()
+            .p_8()
+            .gap_4()
             .rounded_xl()
             .border_4()
             .border_color(rgb(p.panel_border))
             .bg(rgb(p.surface))
             .child(
                 div()
-                    .p_6()
-                    .pb_3()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Settings"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(p.muted_text))
-                            .child("Changes are saved to settings.toml immediately."),
-                    ),
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Settings"),
             )
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .p_6()
-                    .pt_0()
-                    .gap_5()
-                    .child(card(
-                        "Timer",
-                        "Durations used by the focus timer.",
-                        p,
-                        timer_rows,
-                    ))
-                    .child(card(
-                        "Appearance",
-                        "Theme preset, font and optional color overrides.",
-                        p,
-                        appearance_rows,
-                    ))
-                    .child(card(
-                        "Background",
-                        "Wallpaper layer behind the timer.",
-                        p,
-                        background_rows,
-                    ))
-                    .child(card("Interface", "Window chrome and layout.", p, ui_rows)),
-            )
+            .child(tabs)
+            .child(body)
     }
 }
 
-// ------------------------------------------------------------------ inputs ----
-
-fn text_input(
-    window: &mut Window,
-    cx: &mut Context<SettingsPage>,
-    value: String,
-    placeholder: &'static str,
-) -> Entity<InputState> {
-    cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(value)
-            .placeholder(placeholder)
-    })
+fn column() -> Div {
+    div().flex().flex_col().gap_3()
 }
 
-/// Write the input's text back to the settings on every change.
-/// Blank text clears the option (the key is then omitted from the file).
-fn bind_input(
-    settings: Entity<SettingsModel>,
-    input: &Entity<InputState>,
-    cx: &mut Context<SettingsPage>,
-    apply: fn(&mut Settings, Option<String>),
-) {
-    cx.subscribe(input, move |_this, state, event: &InputEvent, cx| {
-        if !matches!(event, InputEvent::Change) {
-            return;
-        }
-        let raw = state.read(cx).value().to_string();
-        let trimmed = raw.trim();
-        let value = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-        settings.update(cx, |model, cx| model.edit(cx, |s| apply(s, value)));
-    })
-    .detach();
+fn heading(text: &'static str, p: Palette) -> Div {
+    div().mt_2().text_color(rgb(p.muted_text)).child(text)
 }
 
-// -------------------------------------------------------------------- rows ----
+fn dot(color: u32) -> Div {
+    div().size(px(14.)).rounded_full().bg(rgb(color))
+}
 
-fn card(
-    title: &'static str,
-    description: &'static str,
-    p: Palette,
-    rows: Vec<AnyElement>,
-) -> impl IntoElement {
+fn theme_card(
+    id: impl Into<ElementId>,
+    name: &str,
+    look: Palette,
+    selected: bool,
+    highlight: u32,
+) -> Stateful<Div> {
     div()
+        .id(id)
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_xl()
-        .border_1()
-        .border_color(rgb(p.panel_border))
-        .bg(rgb(p.window_bg))
+        .gap_2()
+        .w(px(150.))
+        .p_3()
+        .rounded_lg()
+        .border_2()
+        .border_color(rgb(if selected {
+            highlight
+        } else {
+            look.panel_border
+        }))
+        .bg(rgb(look.surface))
+        .text_color(rgb(look.text))
+        .cursor_pointer()
+        .child(name.to_string())
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted_text))
-                        .child(description),
-                ),
-        )
-        .children(rows)
-}
-
-fn setting_row(
-    label: &'static str,
-    hint: &'static str,
-    control: impl IntoElement,
-    p: Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .py_1()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .gap_1()
-                .child(div().text_size(px(14.)).child(label))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.muted_text))
-                        .child(hint),
-                ),
-        )
-        .child(control)
-}
-
-fn color_row(
-    label: &'static str,
-    hint: &'static str,
-    input: Entity<InputState>,
-    swatch: u32,
-    p: Palette,
-    settings: Entity<SettingsModel>,
-    clear: fn(&mut Settings),
-) -> impl IntoElement {
-    let reset_input = input.clone();
-    let reset_settings = settings.clone();
-    let control = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().size(px(22.)).rounded_md().bg(rgb(swatch)))
-        .child(
-            Input::new(&input)
-                .w(px(150.))
-                .text_size(px(13.))
-                .text_color(rgb(p.text))
-                .bg(rgb(p.rail_bg))
-                .border_color(rgb(p.panel_border)),
-        )
-        .child(
-            mini_button(format!("{label}-reset"), "Reset", p).on_click(move |_, window, cx| {
-                reset_input.update(cx, |state, cx| state.set_value("", window, cx));
-                reset_settings.update(cx, |model, cx| model.edit(cx, clear));
-            }),
-        );
-
-    setting_row(label, hint, control, p)
-}
-
-fn stepper(
-    id: &'static str,
-    value: u32,
-    unit: &'static str,
-    step: u32,
-    min: u32,
-    max: u32,
-    p: Palette,
-    settings: Entity<SettingsModel>,
-    apply: fn(&mut Settings, u32),
-) -> impl IntoElement {
-    let dec = settings.clone();
-    let inc = settings;
-    let shown = match unit {
-        "" => value.to_string(),
-        "%" => format!("{value}%"),
-        _ => format!("{value} {unit}"),
-    };
-
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            mini_button(format!("{id}-dec"), "-", p).on_click(move |_, _, cx| {
-                let next = value.saturating_sub(step).max(min);
-                dec.update(cx, |model, cx| model.edit(cx, |s| apply(s, next)));
-            }),
-        )
-        .child(
-            div()
-                .w(px(78.))
-                .text_size(px(14.))
-                .text_align(TextAlign::Center)
-                .child(shown),
-        )
-        .child(
-            mini_button(format!("{id}-inc"), "+", p).on_click(move |_, _, cx| {
-                let next = value.saturating_add(step).min(max);
-                inc.update(cx, |model, cx| model.edit(cx, |s| apply(s, next)));
-            }),
+                .gap_2()
+                .child(dot(look.accent))
+                .child(dot(look.muted_text))
+                .child(dot(look.window_bg)),
         )
 }
 
-// --------------------------------------------------------------- pickers ----
-
-fn theme_picker(
-    current: ThemePreset,
-    settings: Entity<SettingsModel>,
-    p: Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap_2()
-        .children(ThemePreset::ALL.iter().map(move |&theme| {
-            let settings = settings.clone();
-            choice(theme_id(theme), theme.label(), theme == current, p).on_click(move |_, _, cx| {
-                settings.update(cx, |model, cx| {
-                    model.edit(cx, |s| s.appearance.theme = theme)
-                });
-            })
-        }))
-}
-
-fn font_picker(
-    current: FontChoice,
-    settings: Entity<SettingsModel>,
-    p: Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap_2()
-        .children(FONT_CHOICES.iter().map(move |&(font, label)| {
-            let settings = settings.clone();
-            choice(font_id(font), label, font == current, p).on_click(move |_, _, cx| {
-                settings.update(cx, |model, cx| model.edit(cx, |s| s.appearance.font = font));
-            })
-        }))
-}
-
-fn kind_picker(
-    current: BackgroundKind,
-    settings: Entity<SettingsModel>,
-    p: Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .children(BACKGROUND_KINDS.iter().map(move |&(kind, label)| {
-            let settings = settings.clone();
-            choice(kind_id(kind), label, kind == current, p).on_click(move |_, _, cx| {
-                settings.update(cx, |model, cx| model.edit(cx, |s| s.background.kind = kind));
-            })
-        }))
-}
-
-const FONT_CHOICES: [(FontChoice, &str); 4] = [
-    (FontChoice::Pixel, "Pixel"),
-    (FontChoice::Mono, "Mono"),
-    (FontChoice::Rounded, "Rounded"),
-    (FontChoice::Serif, "Serif"),
-];
-
-const BACKGROUND_KINDS: [(BackgroundKind, &str); 3] = [
-    (BackgroundKind::Solid, "Solid"),
-    (BackgroundKind::Gradient, "Gradient"),
-    (BackgroundKind::Image, "Image"),
-];
-
-fn theme_id(theme: ThemePreset) -> &'static str {
-    match theme {
-        ThemePreset::WarmDark => "theme-warm-dark",
-        ThemePreset::SoftPaper => "theme-soft-paper",
-        ThemePreset::MutedSage => "theme-muted-sage",
-        ThemePreset::CrispMono => "theme-crisp-mono",
-    }
-}
-
-fn font_id(font: FontChoice) -> &'static str {
-    match font {
-        FontChoice::Pixel => "font-pixel",
-        FontChoice::Mono => "font-mono",
-        FontChoice::Rounded => "font-rounded",
-        FontChoice::Serif => "font-serif",
-    }
-}
-
-fn kind_id(kind: BackgroundKind) -> &'static str {
-    match kind {
-        BackgroundKind::Solid => "kind-solid",
-        BackgroundKind::Gradient => "kind-gradient",
-        BackgroundKind::Image => "kind-image",
-    }
-}
-
-// --------------------------------------------------------------- controls ----
-
-fn choice(id: &'static str, label: &'static str, active: bool, p: Palette) -> Stateful<Div> {
-    let (bg, fg) = if active {
+/// A small selectable button. Attach `.on_click(...)` at the call site.
+fn chip(id: impl Into<ElementId>, label: &str, selected: bool, p: Palette) -> Stateful<Div> {
+    let (bg, fg) = if selected {
         (rgb(p.accent), rgb(p.on_accent()))
     } else {
-        (rgba(0x80808040), rgb(p.text))
+        (rgba(0x00000040), rgb(p.text))
     };
     div()
         .id(id)
         .px_3()
-        .py_2()
+        .py_1()
         .rounded_lg()
         .bg(bg)
         .text_color(fg)
-        .text_size(px(13.))
         .cursor_pointer()
         .hover(|style| style.opacity(0.85))
-        .child(label)
-}
-
-fn mini_button(id: impl Into<ElementId>, label: impl Into<String>, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px_2()
-        .py_1()
-        .min_w(px(28.))
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.panel_border))
-        .bg(rgba(0x80808026))
-        .text_color(rgb(p.text))
-        .text_size(px(12.))
-        .cursor_pointer()
-        .hover(|style| style.opacity(0.85))
-        .child(label.into())
-}
-
-// ----------------------------------------------------------------- helpers ----
-
-fn parse_or(value: Option<&str>, fallback: u32) -> u32 {
-    value
-        .and_then(studyroom_core::parse_hex_color)
-        .unwrap_or(fallback)
+        .child(label.to_string())
 }
