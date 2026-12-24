@@ -7,10 +7,10 @@ OutputDir=dist
 OutputBaseFilename=flo-setup
 
 [Files]
-Source: "target\release\APP.exe"; DestDir: "{app}"
+Source: "target\release\studyroom.exe"; DestDir: "{app}"
 
 [Icons]
-Name: "{autoprograms}\flo"; Filename: "{app}\APP.exe"
+Name: "{autoprograms}\flo"; Filename: "{app}\studyroom.exe"
 
 [Run]
-Filename: "{app}\APP.exe"; Flags: nowait
+Filename: "{app}\studyroom.exe"; Flags: nowait

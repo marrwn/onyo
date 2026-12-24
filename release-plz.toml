@@ -2,7 +2,7 @@
 git_only = true
 publish = false
 semver_check = false
-release_always = false
+release_always = true
 changelog_update = false
 git_tag_enable = false
 git_release_enable = false

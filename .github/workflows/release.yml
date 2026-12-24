@@ -34,7 +34,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $tag = ($env:RELEASES | ConvertFrom-Json)[0].tag
-          cargo build --release -p APP
+          cargo build --release -p studyroom-app
           choco install innosetup -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$($tag.TrimStart('v'))" installer.iss
           $hash = (Get-FileHash dist\flo-setup.exe).Hash.ToLower()
