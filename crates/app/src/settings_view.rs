@@ -19,7 +19,6 @@ use crate::wallpaper;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
-    Appearance,
     Timer,
     Changelog,
     About,
@@ -30,7 +29,7 @@ pub enum Section {
 enum Tab {
     Timer,
     Clock,
-    Themes,
+    Background,
 }
 
 enum UpdateState {
@@ -99,7 +98,7 @@ impl SettingsPage {
         for (i, (label, t)) in [
             ("Timer", Tab::Timer),
             ("Clock", Tab::Clock),
-            ("Themes", Tab::Themes),
+            ("Background", Tab::Background),
         ]
         .into_iter()
         .enumerate()
@@ -116,9 +115,9 @@ impl SettingsPage {
         let body = match tab {
             Tab::Timer => self.timer(cx, p, s),
             Tab::Clock => self.clock_section(cx, p, s),
-            Tab::Themes => column()
+            Tab::Background => column()
                 .gap_6()
-                .child(self.appearance(cx, p, s))
+                .child(self.look(cx, p, s))
                 .child(self.background(cx, p, s)),
         };
         column().size_full().p_4().child(tabs).child(
@@ -377,15 +376,37 @@ impl SettingsPage {
                     cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.mode = mode)),
                 ));
         }
-        let mut fonts = div().flex().flex_wrap().gap_1();
-        for (i, (label, font)) in [("Default", ""), ("Mono", "Consolas"), ("Serif", "Georgia")]
-            .into_iter()
-            .enumerate()
-        {
-            fonts = fonts.child(chip(("font", i), label, s.ui.font == font, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.font = font.to_string())),
-            ));
-        }
+        let current_font = s.ui.font.clone();
+        let font_label = if current_font.is_empty() {
+            "System Default".to_string()
+        } else {
+            current_font.clone()
+        };
+        let extra_fonts = load_fonts(cx);
+        let settings_entity = self.settings.clone();
+        let fonts = Button::new("app-font-menu")
+            .label(font_label)
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices: Vec<(String, String)> = [
+                    ("System Default".to_string(), String::new()),
+                    ("Mono (Consolas)".to_string(), "Consolas".to_string()),
+                    ("Serif (Georgia)".to_string(), "Georgia".to_string()),
+                ]
+                .into_iter()
+                .chain(extra_fonts.iter().map(|f| (f.clone(), f.clone())))
+                .collect();
+                for (label, value) in choices {
+                    let settings = settings_entity.clone();
+                    let checked = current_font == value;
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let font = value.clone();
+                            settings.update(cx, |m, cx| m.edit(cx, move |s| s.ui.font = font));
+                        },
+                    ));
+                }
+                menu
+            });
         let adaptive = switch("wallpaper-colors", s.ui.wallpaper_colors, p).on_click(cx.listener(
             |this, _, _, cx| this.edit(cx, |s| s.ui.wallpaper_colors = !s.ui.wallpaper_colors),
         ));
@@ -1184,20 +1205,6 @@ impl Render for SettingsPage {
 
         let (title, body) = match self.section {
             Section::General => ("General", self.general(cx, p, &s)),
-            Section::Appearance => (
-                "Appearance",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(self.look(cx, p, &s))
-                    .child(group(
-                        "Themes",
-                        vec![div().p_5().child(self.appearance(cx, p, &s))],
-                    ))
-                    .child(self.background(cx, p, &s))
-                    .child(self.reset(cx, p)),
-            ),
             Section::Timer => ("Timer", self.timer(cx, p, &s)),
             Section::Changelog => ("Changelog", self.changelog(p)),
             Section::About => ("About", self.about(cx, p)),

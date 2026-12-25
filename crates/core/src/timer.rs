@@ -160,6 +160,12 @@ impl Timer {
         self.running_since = None;
     }
 
+    /// Jump directly to `phase`, paused at its full duration.
+    pub fn set_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.reset();
+    }
+
     /// Apply new durations. An untouched phase updates immediately; a phase
     /// that is running or paused part-way keeps its length, and the new
     /// values apply from the next phase (or after `reset`).

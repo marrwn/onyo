@@ -217,11 +217,11 @@ impl Default for UiSettings {
         Self {
             sidebar_collapsed: false,
             glass: true,
-            wallpaper_colors: false,
+            wallpaper_colors: true,
             mode: Mode::System,
             name: String::new(),
             avatar: None,
-            font: String::new(),
+            font: "Mochiy Pop One".to_string(),
             font_size: 15,
             clock_family: String::new(),
             show_progress: false,

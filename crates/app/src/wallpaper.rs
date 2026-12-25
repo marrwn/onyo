@@ -52,6 +52,61 @@ pub fn dominant(path: &Path) -> Option<u32> {
     Some(sum.iter().fold(0u32, |c, v| (c << 8) | (v / total) as u32))
 }
 
+/// Load a wallpaper file into an RGBA image (converted to BGRA order for GPUI).
+pub fn load_bgra(path: &Path) -> Option<image::RgbaImage> {
+    let mut rgba = image::open(path).ok()?.to_rgba8();
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Some(rgba)
+}
+
+/// Crop the exact region of the blurred wallpaper that lies behind a card
+/// placed at `corner` (16px inset) inside a panel of size `(pw, ph)`.
+pub fn crop_card_bg(
+    frost: &image::RgbaImage,
+    panel_w: f32,
+    panel_h: f32,
+    card_w: f32,
+    card_h: f32,
+    corner: usize,
+) -> Option<image::RgbaImage> {
+    if panel_w <= 0. || panel_h <= 0. || card_w <= 0. || card_h <= 0. {
+        return None;
+    }
+    let (iw, ih) = (frost.width() as f32, frost.height() as f32);
+    let scale = (panel_w / iw).max(panel_h / ih);
+    let visible_w = panel_w / scale;
+    let visible_h = panel_h / scale;
+    let origin_x = (iw - visible_w) * 0.5;
+    let origin_y = (ih - visible_h) * 0.5;
+
+    let margin = 16.0;
+    let cx = if corner % 2 == 0 {
+        margin
+    } else {
+        (panel_w - margin - card_w).max(0.0)
+    };
+    let cy = if corner < 2 {
+        margin
+    } else {
+        (panel_h - margin - card_h).max(0.0)
+    };
+
+    let sx = (origin_x + cx / scale).clamp(0.0, (iw - 1.0).max(0.0)) as u32;
+    let sy = (origin_y + cy / scale).clamp(0.0, (ih - 1.0).max(0.0)) as u32;
+    let sw = ((card_w / scale).round() as u32)
+        .max(1)
+        .min(frost.width().saturating_sub(sx));
+    let sh = ((card_h / scale).round() as u32)
+        .max(1)
+        .min(frost.height().saturating_sub(sy));
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    Some(image::imageops::crop_imm(frost, sx, sy, sw, sh).to_image())
+}
+
 /// Returns a cached JPEG of `source` at display size with `blur` applied.
 /// Slow on first call: run it on a background thread.
 pub fn prepare(source: &Path, blur: u32) -> Result<PathBuf, String> {

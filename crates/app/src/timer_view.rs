@@ -1,6 +1,9 @@
 //! The Home page: the focus timer panel.
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studyroom_core::Phase;
 
@@ -33,6 +36,10 @@ pub struct TimerView {
     lyrics: Option<Vec<Lyrics>>,
     /// A heavily blurred wallpaper, for the frosted music card.
     frost: Option<PathBuf>,
+    /// Decoded BGRA pixels of `frost` for fast rounded cropping behind the card.
+    frost_img: Option<image::RgbaImage>,
+    /// Cached cropped region of `frost_img` aligned behind the music card.
+    frost_crop: RefCell<Option<((PathBuf, u32, u32, u32, u32, usize), Arc<RenderImage>)>>,
     /// Highlighted (line, word).
     sung: Option<(usize, usize)>,
     /// Timer settings, shown in the sidebar by the root view.
@@ -43,6 +50,10 @@ pub struct TimerView {
     wallpaper: Option<PathBuf>,
     /// (source image, blur) we last asked for.
     wallpaper_key: Option<(String, u32)>,
+    /// Rendered size of the main panel, used to align the frosted music card.
+    panel_size: Rc<Cell<Size<Pixels>>>,
+    /// Rendered size of the music card, used to crop its rounded frosted bg.
+    card_size: Rc<Cell<Size<Pixels>>>,
 }
 
 impl TimerView {
@@ -83,10 +94,14 @@ impl TimerView {
             lyrics_key: None,
             lyrics: None,
             frost: None,
+            frost_img: None,
+            frost_crop: RefCell::new(None),
             sung: None,
             focus: cx.focus_handle(),
             wallpaper: None,
             wallpaper_key: None,
+            panel_size: Rc::new(Cell::new(Size::default())),
+            card_size: Rc::new(Cell::new(Size::default())),
         };
         view.refresh_wallpaper(cx);
         view
@@ -108,15 +123,18 @@ impl TimerView {
         let Some((source, blur)) = key.clone() else {
             self.wallpaper = None;
             self.frost = None;
+            self.frost_img = None;
+            *self.frost_crop.borrow_mut() = None;
             return;
         };
 
         let job = cx.background_executor().spawn(async move {
             // Made first, so the chosen blur wins if both share a file.
             let frost = wallpaper::prepare(source.as_ref(), 40).ok();
+            let frost_img = frost.as_deref().and_then(wallpaper::load_bgra);
             wallpaper::prepare(source.as_ref(), blur).map(|path| {
                 let color = wallpaper::dominant(&path);
-                (path, color, frost)
+                (path, color, frost, frost_img)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -127,8 +145,10 @@ impl TimerView {
                     return;
                 }
                 match result {
-                    Ok((path, color, frost)) => {
+                    Ok((path, color, frost, frost_img)) => {
                         view.frost = frost;
+                        view.frost_img = frost_img;
+                        *view.frost_crop.borrow_mut() = None;
                         view.wallpaper = Some(path);
                         view.settings.update(cx, |model, cx| {
                             model.wallpaper_color = color;
@@ -153,16 +173,12 @@ impl TimerView {
 
     /// Jump to a phase from the tabs. It arrives paused at full length.
     fn select_phase(&mut self, target: Phase) {
-        let now = self.now();
-        // A long break can be a few skips away.
-        for _ in 0..32 {
-            if self.timer.phase() == target {
-                break;
-            }
-            let end = self.timer.skip(now);
-            self.on_phase_end(end);
+        if self.timer.phase() == target {
+            return;
         }
-        self.timer.reset();
+        let end = self.timer.skip(self.now());
+        self.on_phase_end(end);
+        self.timer.set_phase(target);
     }
 
     fn now(&self) -> Duration {
@@ -382,13 +398,14 @@ impl TimerView {
     /// One card in its corner: the player, joined to the lyrics on the side
     /// facing the middle of the panel.
     fn music_stack(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let (corner, size, show_lyrics, glass) = {
+        let (corner, size, show_lyrics, glass, dim) = {
             let model = self.settings.read(cx);
             (
                 model.music_corner,
                 model.music_size,
                 model.music_lyrics,
                 model.settings.ui.glass,
+                model.settings.background.dim,
             )
         };
         let k: f32 = [0.8, 1.0, 1.3][size];
@@ -405,11 +422,42 @@ impl TimerView {
             .rounded_xl()
             .border_1()
             .border_color(rgba(0xffffff30));
-        // Glass on: a blurred copy of the wallpaper under a thinner tint.
-        let card = match self.frost.as_ref().filter(|_| glass) {
-            Some(path) => card
-                .child(
-                    img(path.clone())
+        // Glass on: crop the exact blurred wallpaper region behind the card
+        // so `.rounded_xl()` clips all four corners cleanly inside the border.
+        let panel_size = self.panel_size.get();
+        let card_size = self.card_size.get();
+        let (pw, ph) = (f32::from(panel_size.width), f32::from(panel_size.height));
+        let (cw, ch) = (f32::from(card_size.width), f32::from(card_size.height));
+        let cropped = if glass && pw > 0. && ph > 0. && cw > 0. && ch > 0. {
+            if let (Some(frost_path), Some(frost_img)) = (&self.frost, &self.frost_img) {
+                let key = (
+                    frost_path.clone(),
+                    pw.round() as u32,
+                    ph.round() as u32,
+                    cw.round() as u32,
+                    ch.round() as u32,
+                    corner,
+                );
+                let mut cache = self.frost_crop.borrow_mut();
+                match cache.as_ref() {
+                    Some((k, image)) if *k == key => Some(image.clone()),
+                    _ => wallpaper::crop_card_bg(frost_img, pw, ph, cw, ch, corner).map(|crop| {
+                        let image = Arc::new(RenderImage::new([image::Frame::new(crop)]));
+                        *cache = Some((key, image.clone()));
+                        image
+                    }),
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let card = match cropped {
+            Some(cropped_img) => {
+                let scrim = (p.surface << 8) | (dim * 255 / 100);
+                card.child(
+                    img(cropped_img)
                         .absolute()
                         .top_0()
                         .left_0()
@@ -424,10 +472,35 @@ impl TimerView {
                         .left_0()
                         .size_full()
                         .rounded_xl()
+                        .bg(rgba(scrim)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
                         .bg(rgba((p.rail_bg << 8) | 0x80)),
-                ),
+                )
+            }
             None => card.bg(rgba((p.rail_bg << 8) | alpha)),
         };
+        let measure_size = self.card_size.clone();
+        let entity_id = cx.entity_id();
+        let card = card.child(
+            canvas(
+                move |bounds, _, cx| {
+                    if measure_size.get() != bounds.size {
+                        measure_size.set(bounds.size);
+                        cx.notify(entity_id);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         let card = if corner % 2 == 0 {
             card.left_4()
         } else {
@@ -865,7 +938,22 @@ impl Render for TimerView {
             ClockAnchor::FreeDock => panel.justify_center().items_center(),
         };
 
+        let panel_size = self.panel_size.clone();
+        let entity_id = cx.entity_id();
         panel = panel
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if panel_size.get() != bounds.size {
+                            panel_size.set(bounds.size);
+                            cx.notify(entity_id);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(timer_group)
             // The music card, in its chosen corner.
             .children(
