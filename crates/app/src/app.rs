@@ -2,11 +2,10 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
-use crate::model::{is_dark, SettingsModel};
+use crate::model::SettingsModel;
 use crate::settings_view::{Section, SettingsPage};
 use crate::stats_view::StatsPage;
 use crate::timer_view::TimerView;
@@ -16,6 +15,7 @@ use crate::ui::icon;
 enum Page {
     Home,
     Stats,
+    Friends,
     Settings,
 }
 
@@ -30,8 +30,6 @@ pub struct AppView {
     stats_page: Entity<StatsPage>,
     /// Glass setting last sent to the OS window.
     applied_glass: Option<bool>,
-    /// Light or dark last given to the kit's own components (menus).
-    applied_dark: Option<bool>,
     /// The sidebar is showing the timer settings instead of the pages.
     customize: bool,
     /// Sidebar width before and after the latest change, for the animation.
@@ -61,7 +59,6 @@ impl AppView {
             timer,
             settings_page,
             applied_glass: None,
-            applied_dark: None,
         }
     }
 }
@@ -91,22 +88,12 @@ impl Render for AppView {
             self.applied_glass = Some(glass);
         }
 
-        let dark = is_dark(p);
-        if self.applied_dark != Some(dark) {
-            let mode = if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
-            Theme::change(mode, Some(window), cx);
-            self.applied_dark = Some(dark);
-        }
-
         let page = self.page;
         let content = match page {
             Page::Home => self.timer.clone().into_any_element(),
             Page::Settings => self.settings_page.clone().into_any_element(),
             Page::Stats => self.stats_page.clone().into_any_element(),
+            Page::Friends => friends_page(p).into_any_element(),
         };
         let frame = p.panel_border;
         let frame_text = rgb(best_text_on(frame));
@@ -156,6 +143,7 @@ impl Render for AppView {
             ));
             for (id, icon_name, label, section) in [
                 ("nav-general", "users", "General", Section::General),
+                ("nav-appearance", "panel", "Appearance", Section::Appearance),
                 ("nav-timer", "clock", "Timer", Section::Timer),
                 ("nav-changelog", "list", "Changelog", Section::Changelog),
                 ("nav-about", "info", "About", Section::About),
@@ -191,6 +179,14 @@ impl Render for AppView {
                         }),
                     ),
                 )
+                .child(
+                    nav_item("nav-friends", "users", "Friends", page == Page::Friends, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Friends;
+                            cx.notify();
+                        }),
+                    ),
+                )
                 .child(div().flex_1())
                 .child(
                     nav_item("nav-settings", "sliders", "Settings", false, p).on_click(
@@ -207,67 +203,59 @@ impl Render for AppView {
             move |el, t| el.w(px(from + (to - from) * t)),
         );
 
-        let fullscreen = window.is_fullscreen();
-
         // Title bar: part of the frame around the wallpaper.
-        // In fullscreen, shrink to match the other sides (8px) and hide contents.
-        let title_bar = if fullscreen {
-            div().flex_none().h(px(8.))
-        } else {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(38.))
-                .text_color(frame_text)
-                .child(
-                    div()
-                        .id("toggle-sidebar")
-                        .px_3()
-                        .cursor_pointer()
-                        .child(icon("panel", 18., frame_text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            // While customizing, this button just closes the panel.
-                            if this.customize && this.page == Page::Home {
-                                this.customize = false;
-                                cx.notify();
-                            } else {
-                                this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("toggle-customize")
-                        .pl_1()
-                        .pr_3()
-                        .cursor_pointer()
-                        .child(icon("sliders", 18., frame_text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.customize = !(this.customize && this.page == Page::Home);
-                            this.page = Page::Home;
+        let title_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(38.))
+            .text_color(frame_text)
+            .child(
+                div()
+                    .id("toggle-sidebar")
+                    .px_3()
+                    .cursor_pointer()
+                    .child(icon("panel", 18., frame_text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // While customizing, this button just closes the panel.
+                        if this.customize && this.page == Page::Home {
+                            this.customize = false;
                             cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .h_full()
-                        .items_center()
-                        .px_2()
-                        .text_size(px(13.))
-                        .window_control_area(WindowControlArea::Drag)
-                        .child("studyroom"),
-                )
-                .child(window_button("win-min", WindowControlArea::Min, frame_text))
-                .child(window_button("win-max", WindowControlArea::Max, frame_text))
-                .child(window_button(
-                    "win-close",
-                    WindowControlArea::Close,
-                    frame_text,
-                ))
-        };
+                        } else {
+                            this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("toggle-customize")
+                    .px_3()
+                    .cursor_pointer()
+                    .child(icon("sliders", 18., frame_text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.customize = !(this.customize && this.page == Page::Home);
+                        this.page = Page::Home;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .px_2()
+                    .text_size(px(13.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child("studyroom"),
+            )
+            .child(window_button("win-min", WindowControlArea::Min, frame_text))
+            .child(window_button("win-max", WindowControlArea::Max, frame_text))
+            .child(window_button(
+                "win-close",
+                WindowControlArea::Close,
+                frame_text,
+            ));
 
         let page_area = div()
             .flex()
@@ -285,17 +273,6 @@ impl Render for AppView {
             root = root.font_family(font);
         }
         root.text_size(px(font_size))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if key.key.as_str() == "f11"
-                    && !key.modifiers.control
-                    && !key.modifiers.alt
-                    && !key.modifiers.platform
-                {
-                    window.toggle_fullscreen();
-                    cx.notify();
-                }
-            }))
             .flex()
             .size_full()
             .text_color(rgb(p.text))
@@ -312,6 +289,76 @@ impl Render for AppView {
                     .child(page_area),
             )
     }
+}
+
+/// Friends need the online service, so for now this page only says what
+/// is coming. No sample people: it should never look connected when it isn't.
+fn friends_page(p: Palette) -> Div {
+    let feature = |title: &'static str, text: &'static str| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(p.panel_border))
+            .child(title)
+            .child(div().text_color(rgb(p.muted_text)).child(text))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_4()
+        .mx_2()
+        .mb_2()
+        .p_6()
+        .rounded_xl()
+        .bg(rgb(p.surface))
+        .child(
+            div()
+                .text_size(px(24.))
+                .font_weight(FontWeight::BOLD)
+                .child("Friends"),
+        )
+        .child(
+            div()
+                .text_color(rgb(p.muted_text))
+                .child("Study together, quietly. Coming with online rooms."),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .max_w(px(420.))
+                .child(feature(
+                    "Live status",
+                    "See who is focusing, on a break or offline.",
+                ))
+                .child(feature(
+                    "Shared rooms",
+                    "Join a friend's room and focus alongside them.",
+                ))
+                .child(feature(
+                    "Weekly progress",
+                    "Hours, streaks and sessions, with no leaderboard.",
+                )),
+        )
+        .child(
+            div()
+                .px_4()
+                .py_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(p.panel_border))
+                .opacity(0.6)
+                .child("Discord sign-in: not available yet"),
+        )
 }
 
 /// On Windows the OS performs these from the control area (with snap

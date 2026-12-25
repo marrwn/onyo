@@ -27,17 +27,58 @@ pub struct Stats {
     pub longest_streak: u32,
     pub per_day: BTreeMap<i64, u64>,
     pub per_hour: [u64; 24],
+    /// Focus by weekday (0 = Sunday) and starting hour.
+    pub grid: [[u64; 24]; 7],
+    /// The 7 days before the last 7.
+    pub previous_7: u64,
+    pub sessions: usize,
+    pub longest_session: u64,
+    pub best_day: u64,
+    /// Best Sunday-to-Saturday week.
+    pub best_week: u64,
+    /// Start hour with the most unfinished sessions.
+    pub quit_hour: Option<u8>,
+    pub completed_per_day: BTreeMap<i64, u32>,
+}
+
+/// 0 = Sunday. Day 0 (1970-01-01) was a Thursday.
+pub fn weekday(day: i64) -> usize {
+    (day + 4).rem_euclid(7) as usize
 }
 
 pub fn compute(sessions: &[Session], today: i64) -> Stats {
     let mut s = Stats::default();
+    let mut quits = [0u32; 24];
     for x in sessions {
+        let hour = usize::from(x.hour.min(23));
+        s.grid[weekday(x.day)][hour] += x.focused_secs;
+        s.longest_session = s.longest_session.max(x.focused_secs);
+        if x.completed {
+            *s.completed_per_day.entry(x.day).or_default() += 1;
+        } else {
+            quits[hour] += 1;
+        }
         *s.per_day.entry(x.day).or_default() += x.focused_secs;
         s.per_hour[usize::from(x.hour.min(23))] += x.focused_secs;
         s.all_time += x.focused_secs;
         s.completed += usize::from(x.completed);
     }
+    s.sessions = sessions.len();
     s.average = s.all_time / sessions.len().max(1) as u64;
+    s.quit_hour = (0..24u8)
+        .filter(|&h| quits[usize::from(h)] > 0)
+        .max_by_key(|&h| quits[usize::from(h)]);
+    s.best_day = s.per_day.values().copied().max().unwrap_or(0);
+    let mut weeks = BTreeMap::<i64, u64>::new();
+    for (&day, &secs) in &s.per_day {
+        *weeks.entry((day + 4).div_euclid(7)).or_default() += secs;
+    }
+    s.best_week = weeks.values().copied().max().unwrap_or(0);
+    s.previous_7 = s
+        .per_day
+        .range(today - 13..=today - 7)
+        .map(|(_, v)| v)
+        .sum();
     let since = |days: i64| -> u64 {
         s.per_day
             .range(today - days + 1..=today)
@@ -90,5 +131,8 @@ mod tests {
         assert_eq!(s.current_streak, 2);
         assert_eq!(s.today, 300);
         assert_eq!(compute(&data, 10).current_streak, 0);
+        assert_eq!(s.best_day, 25 * 60);
+        assert_eq!(s.longest_session, 25 * 60);
+        assert_eq!(s.quit_hour, None);
     }
 }
