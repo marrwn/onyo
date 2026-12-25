@@ -1,51 +1,77 @@
-# studyroom (working name)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/logo_dark.png" />
+    <img src="assets/logo/logo.png" alt="Onyo logo" width="128" />
+  </picture>
+</p>
 
-Local-first study timer. v0.1 = fully offline. Online rooms (Cloudflare
-Workers + Durable Objects) come after shipping v0.1.
+<h1 align="center">Onyo</h1>
 
-## Layout
+<p align="center">
+  A local-first desktop study timer with focus analytics, synced music lyrics, custom themes, and optional real-time study rooms.
+</p>
 
+<p align="center">
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" /></a>
+  <img alt="Version" src="https://img.shields.io/badge/version-0.3.0-lightgrey.svg" />
+  <img alt="Built with Rust & GPUI" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange.svg" />
+</p>
+
+---
+
+<p align="center">
+  <img src="assets/screenshot.jpg" alt="Onyo screenshot" width="800" />
+</p>
+
+## Features
+
+- **Focus Timer** — Start, pause, and skip across focus and break phases, with configurable durations, auto-start for the next phase, audio chimes (`rodio`), and daily goals.
+- **Session History & Analytics** — Local SQLite database (`rusqlite`) tracks completed sessions with statistics views and progress metrics.
+- **Themes, Fonts & Wallpapers** — Built-in theme presets, editable custom colors, bundled open-source fonts with a font selector, custom wallpapers with dim and blur, and an `F11` fullscreen toggle.
+- **Music & Lyrics** — Now-playing media control integration (Windows SMTC) with synced lyrics support.
+- **Study Rooms & Friends** — Optional real-time rooms powered by Cloudflare Workers, Durable Objects, WebSockets, and D1, plus friend lists.
+- **Discord Rich Presence** — Show your current study session status on Discord.
+- **Updates & Changelog** — Built-in About and Changelog tabs with update checking.
+
+## Project Layout
+
+```text
+crates/
+  core/      UI-free timer state machine, settings, theme, and stats logic (std + serde + toml)
+  app/       GPUI + gpui-kit desktop application (binary: Onyo)
+  network/   Update checking and changelog fetching
+server/      Cloudflare Worker + Durable Objects + D1 backend for online rooms and friends
+assets/      Application icons, logos, and bundled assets
 ```
-crates/core   UI-free logic (timer state machine). std only. Unit tested.
-crates/app    GPUI + gpui-kit window. Thin: renders core state, forwards input.
-```
 
-Rule: `core` never imports GPUI or the network. Room mode will reuse it.
+`crates/core` has no GPUI or network dependencies so core timer logic stays cleanly separated and unit tested.
 
-## Run
+## Getting Started
+
+### Prerequisites
+
+- [Rust](https://www.rust-lang.org/tools/install) (2021 edition)
+- Platform prerequisites for GPUI: see the [gpui-kit getting started guide](https://gpui-kit.com/docs/getting-started)
+
+### Run & Test
 
 ```bash
-cargo test -p studyroom-core     # timer logic tests
-cargo run  -p studyroom-app      # the window
+# Run core timer logic tests
+cargo test -p studyroom-core
+
+# Run the desktop app
+cargo run -p studyroom-app
 ```
 
-Platform prerequisites for GPUI: see https://gpui-kit.com/docs/getting-started
+> **Note:** On Windows, `crates/app` embeds the application icon via `embed-resource` and `app.rc`. A release installer script is also included at `installer.iss`.
 
-## Milestones
+## Configuration
 
-1. [x] Window matching the Figma layout (placeholders for wallpaper/music)
-2. [x] Real timer engine (start/pause/skip, focus/break phases)
-3. Settings and appearance
-   - [x] A. Settings model + TOML load/save (crates/core/src/settings.rs)
-   - [x] B. Theme presets applied to the UI
-   - [x] C. Bundled open-source fonts
-   - [x] D. Wallpaper with dim and blur
-4. [ ] Local SQLite sessions + analytics screens
-5. v0.1 release
-6. Online: Worker + Room DO, optional Discord sign-in, friends
+On first run, Onyo creates a TOML settings file in your OS configuration directory (for example, `~/.config/studyroom/settings.toml` on Linux).
 
-## Settings file
+All options—timer lengths, theme preset, custom colors, font, wallpaper, sidebar state, and more—can be edited directly in the **Settings** view and are saved immediately. If the file ever becomes invalid, Onyo backs it up to `settings.toml.bad-<timestamp>` and starts cleanly with defaults.
 
-Created on first run in the OS config directory (Linux:
-`~/.config/studyroom/settings.toml`). The Settings page edits every key (timer
-lengths, theme, font, colors, wallpaper, sidebar state) and saves immediately.
-The file can still be edited by hand. A broken file is moved to
-`settings.toml.bad-<time>` and defaults are used; the app always starts.
+## License
 
-## Known gaps
-
-- `crates/app` has not been compiled by its author's tooling; expect to fix a
-  few GPUI signature differences on first build.
-- Auto-start of the next phase, sound on phase end, and settings for durations
-  are not implemented yet.
-sss
+Licensed under the [GNU Affero General Public License v3.0](LICENSE).

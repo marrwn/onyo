@@ -134,6 +134,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
+    if (route === "POST /room/sync") return json({ error: "Update Onyo: Settings > About" }, 426);
     if (route === "GET /login") return login(url, env);
     if (route === "GET /callback") return callback(url, env);
     if (route === "POST /token") return token(request, env);
