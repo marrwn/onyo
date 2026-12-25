@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+## [0.2.5](https://github.com/marrwn/onyo/compare/v0.2.4...v0.2.5) - 2026-12-25
+
+### Added
+
+- feat!(app): add Discord Rich Presence integration
+- *(rooms)* migrate room synchronization to WebSockets and Durable
+- *(app)* embed application icon for windows targets
+
+
+### Other
+
+- Merge pull request #21 from marrwn/feat/rpc
+- *(app)* rebrand application from flo to onyo
+- Merge branch 'main' into installer-up
+- Merge pull request #2 from marrwn/recover-widget-fixes
+- Add statistics page and focus session history database
+- Recover widget-fixes, analytics, and music widget changes on main base
+- Add custom icon assets and enhance timer view UI
+- Add custom theme editing and wallpaper settings support
+- Implement settings view for appearance, timer, and interface
+- Refactor app architecture to add sidebar navigation and view components
+- forgot to add this
+- (feat):theme presets and palette colors to the app ui
+- Add TOML settings model and persistence
+- Init Rust workspace with `studyroom-core` and `studyroom-app`
+- *(release)* integrate release-plz and clean changelog headers
+- Fix settings and timer views
+
 ## [0.2.4](https://github.com/marrwn/studypal/compare/v0.2.3...v0.2.4) - 2026-12-25
 
 ### Added
