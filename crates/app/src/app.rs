@@ -6,7 +6,9 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
+use crate::friends::FriendsPage;
 use crate::model::{is_dark, SettingsModel};
+use crate::rooms::RoomsPage;
 use crate::settings_view::{Section, SettingsPage};
 use crate::stats_view::StatsPage;
 use crate::timer_view::TimerView;
@@ -16,6 +18,8 @@ use crate::ui::icon;
 enum Page {
     Home,
     Stats,
+    Friends,
+    Rooms,
     Settings,
 }
 
@@ -28,6 +32,8 @@ pub struct AppView {
     timer: Entity<TimerView>,
     settings_page: Entity<SettingsPage>,
     stats_page: Entity<StatsPage>,
+    friends_page: Entity<FriendsPage>,
+    rooms_page: Entity<RoomsPage>,
     /// Glass setting last sent to the OS window.
     applied_glass: Option<bool>,
     /// Light or dark last given to the kit's own components (menus).
@@ -46,6 +52,8 @@ impl AppView {
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
         let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
+        let friends_page = cx.new(|cx| FriendsPage::new(settings.clone(), timer.clone(), cx));
+        let rooms_page = cx.new(|cx| RoomsPage::new(settings.clone(), timer.clone(), cx));
         let width = if settings.read(cx).settings.ui.sidebar_collapsed {
             0.
         } else {
@@ -56,6 +64,8 @@ impl AppView {
             width_from: width,
             width_to: width,
             stats_page,
+            friends_page,
+            rooms_page,
             settings,
             page: Page::Home,
             timer,
@@ -107,6 +117,8 @@ impl Render for AppView {
             Page::Home => self.timer.clone().into_any_element(),
             Page::Settings => self.settings_page.clone().into_any_element(),
             Page::Stats => self.stats_page.clone().into_any_element(),
+            Page::Friends => self.friends_page.clone().into_any_element(),
+            Page::Rooms => self.rooms_page.clone().into_any_element(),
         };
         let frame = p.panel_border;
         let frame_text = rgb(best_text_on(frame));
@@ -187,6 +199,23 @@ impl Render for AppView {
                         cx.listener(|this, _, _, cx| {
                             this.page = Page::Stats;
                             this.stats_page.update(cx, |stats, cx| stats.refresh(cx));
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    nav_item("nav-friends", "users", "Friends", page == Page::Friends, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Friends;
+                            this.friends_page.update(cx, |friends, cx| friends.sync(cx));
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    nav_item("nav-rooms", "users", "Rooms", page == Page::Rooms, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.page = Page::Rooms;
                             cx.notify();
                         }),
                     ),

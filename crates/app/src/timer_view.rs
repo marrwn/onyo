@@ -13,15 +13,23 @@ use studyroom_core::{
 };
 
 use crate::chime;
+use crate::friends::avatar;
 use crate::history::History;
 use crate::lyrics::{self, Lyrics};
 use crate::model::SettingsModel;
 use crate::music::{app_name, Player};
+use crate::rooms::{Corner, Guest, Scene};
 use crate::settings_view::SettingsPage;
 use crate::ui::{icon, round_button};
 use crate::wallpaper;
 
 pub struct TimerView {
+    /// The room being shown, if any.
+    room: Option<Scene>,
+    /// Focus time collected as a guest, and the time left when last looked.
+    earned: Duration,
+    guest_left: Duration,
+    ticked: Instant,
     settings: Entity<SettingsModel>,
     timer: Timer,
     /// Clock epoch: the timer takes "time since app start" as `Duration`.
@@ -85,6 +93,10 @@ impl TimerView {
         let drawer = cx.new(|cx| SettingsPage::drawer(settings.clone(), cx));
 
         let mut view = Self {
+            room: None,
+            earned: Duration::ZERO,
+            guest_left: Duration::ZERO,
+            ticked: Instant::now(),
             drawer,
             settings,
             timer: Timer::new(config),
@@ -109,13 +121,15 @@ impl TimerView {
 
     /// Re-process the wallpaper in the background if image or blur changed.
     fn refresh_wallpaper(&mut self, cx: &mut Context<Self>) {
-        let key = {
+        // A host's wallpaper, when chosen, stands in for mine.
+        let shared = self.room.as_ref().and_then(|r| r.wallpaper.clone());
+        let key = shared.or_else(|| {
             let bg = &self.settings.read(cx).settings.background;
             match (bg.kind, &bg.image_path) {
                 (BackgroundKind::Image, Some(path)) => Some((path.clone(), bg.blur)),
                 _ => None,
             }
-        };
+        });
         if key == self.wallpaper_key {
             return;
         }
@@ -167,13 +181,112 @@ impl TimerView {
         .detach();
     }
 
+    /// What friends see: "focus", "break" or "idle".
+    pub fn status(&self) -> &'static str {
+        let (running, phase) = match self.guest() {
+            Some(g) => (g.running, g.phase),
+            None => (self.timer.is_running(), self.timer.phase()),
+        };
+        if !running {
+            "idle"
+        } else if phase == Phase::Focus {
+            "focus"
+        } else {
+            "break"
+        }
+    }
+
     pub fn settings_panel(&self) -> Entity<SettingsPage> {
         self.drawer.clone()
     }
 
     /// Jump to a phase from the tabs. It arrives paused at full length.
+    fn guest(&self) -> Option<Guest> {
+        self.room.as_ref().and_then(|r| r.guest)
+    }
+
+    /// The host's timer, as sent to the room.
+    pub fn share(&self, cx: &App) -> serde_json::Value {
+        let t = &self.settings.read(cx).settings.timer;
+        let (phase, minutes) = match self.timer.phase() {
+            Phase::Focus => ("focus", t.focus_minutes),
+            Phase::ShortBreak => ("short", t.short_break_minutes),
+            Phase::LongBreak => ("long", t.long_break_minutes),
+        };
+        serde_json::json!({
+            "phase": phase,
+            "running": self.timer.is_running(),
+            "remaining": self.timer.remaining(self.now()).as_millis() as u64,
+            "total": u64::from(minutes) * 60_000,
+            "blur": self.settings.read(cx).settings.background.blur,
+        })
+    }
+
+    pub fn set_room(&mut self, room: Option<Scene>, cx: &mut Context<Self>) {
+        // Joining someone else's room pauses my own timer.
+        if room.as_ref().is_some_and(|r| r.guest.is_some()) && self.timer.is_running() {
+            self.timer.toggle(self.now());
+        }
+        self.room = room;
+        if self.guest().is_none() {
+            self.save_earned(false);
+        }
+        self.refresh_wallpaper(cx);
+        cx.notify();
+    }
+
+    fn save_earned(&mut self, completed: bool) {
+        let earned = std::mem::take(&mut self.earned);
+        if earned.as_secs() >= 60 {
+            if let Some(history) = History::open() {
+                history.add(earned.as_secs(), completed);
+            }
+        }
+    }
+
+    /// Count a guest's focus time, so it lands in their own stats.
+    fn tick_guest(&mut self, guest: Guest, cx: &mut Context<Self>) {
+        let step = self.ticked.elapsed();
+        self.ticked = Instant::now();
+        let left = guest.left();
+        // A new phase or a reset ends the session collected so far.
+        let restarted = left > self.guest_left + Duration::from_secs(10);
+        let finished = left.is_zero() && !self.guest_left.is_zero();
+        if guest.phase != Phase::Focus || restarted || finished {
+            let done = self.guest_left < Duration::from_secs(10);
+            self.save_earned(done);
+            if finished && self.settings.read(cx).settings.timer.chime {
+                chime::play();
+            }
+        }
+        if guest.phase == Phase::Focus && guest.running && !left.is_zero() {
+            // Capped, so a sleeping computer doesn't count as focus.
+            self.earned += step.min(Duration::from_secs(1));
+        }
+        self.guest_left = left;
+        if format_mm_ss(left) != self.shown {
+            cx.notify();
+        }
+    }
+
+    /// Everyone's pictures, in the corner chosen on the Rooms page.
+    fn crowd(&self) -> Option<Div> {
+        let room = self.room.as_ref()?;
+        let mut row = div().absolute().flex().gap_2();
+        row = match room.corner {
+            Corner::TopLeft => row.top_3().left_3(),
+            Corner::TopRight => row.top_3().right_3(),
+            Corner::BottomLeft => row.bottom_3().left_3(),
+            Corner::BottomRight => row.bottom_3().right_3(),
+        };
+        if room.vertical {
+            row = row.flex_col();
+        }
+        Some(row.children(room.members.iter().map(|person| avatar(person, 36.))))
+    }
+
     fn select_phase(&mut self, target: Phase) {
-        if self.timer.phase() == target {
+        if self.guest().is_some() || self.timer.phase() == target {
             return;
         }
         let end = self.timer.skip(self.now());
@@ -190,6 +303,11 @@ impl TimerView {
             cx.notify();
         }
         self.update_lyrics(cx);
+        if let Some(guest) = self.guest() {
+            self.tick_guest(guest, cx);
+            return;
+        }
+        self.ticked = Instant::now();
         let now = self.now();
         if let Some(end) = self.timer.update(now) {
             self.on_phase_end(end);
@@ -709,11 +827,13 @@ impl Render for TimerView {
         };
 
         let now = self.now();
-        let label = format_mm_ss(self.timer.remaining(now));
+        let guest = self.guest();
+        let left = guest.map_or_else(|| self.timer.remaining(now), |g| g.left());
+        let label = format_mm_ss(left);
         self.shown = label.clone();
 
-        let running = self.timer.is_running();
-        let phase = self.timer.phase();
+        let running = guest.map_or_else(|| self.timer.is_running(), |g| g.running);
+        let phase = guest.map_or_else(|| self.timer.phase(), |g| g.phase);
 
         // Main panel: surface color, then (optionally) wallpaper and scrim,
         // then the content. Later children paint on top.
@@ -723,6 +843,10 @@ impl Render for TimerView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
                 if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+                    return;
+                }
+                // Only the host runs a room's timer.
+                if this.guest().is_some() {
                     return;
                 }
                 let now = this.now();
@@ -832,7 +956,10 @@ impl Render for TimerView {
 
         let clock = self.settings.read(cx).settings.clock.clone();
         let scale = clock.effective_scale();
-        let progress = self.timer.progress(now);
+        let progress = match guest {
+            Some(g) => 1. - left.as_secs_f32() / g.total.as_secs_f32().max(1.),
+            None => self.timer.progress(now),
+        };
 
         let mut digit_text = div().font_weight(FontWeight::BOLD).child(label);
         let custom = self.settings.read(cx).settings.ui.clock_family.clone();
@@ -928,7 +1055,17 @@ impl Render for TimerView {
                             )
                     }),
             )
-            .child(controls);
+            .child(if guest.is_some() {
+                div()
+                    .px_4()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgba(0x00000055))
+                    .text_color(rgb(0xffffff))
+                    .child("The host controls the timer")
+            } else {
+                controls
+            });
 
         panel = match clock.placement.anchor {
             ClockAnchor::TopCenter => panel.justify_start().items_center().pt_10(),
@@ -961,7 +1098,8 @@ impl Render for TimerView {
                     .read(cx)
                     .music_visible
                     .then(|| self.music_stack(p, cx)),
-            );
+            )
+            .children(self.crowd());
 
         panel
     }

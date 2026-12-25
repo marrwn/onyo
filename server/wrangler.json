@@ -1,0 +1,10 @@
+{
+  "name": "studyroom-server",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-25",
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "studyroom", "database_id": "f21a277e-450a-4332-a33a-2bf2a9157ec0" }
+  ],
+  "vars": { "DISCORD_CLIENT_ID": "1585882731986952204" }
+}

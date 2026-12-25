@@ -4,10 +4,12 @@
 mod app;
 mod assets;
 mod chime;
+mod friends;
 mod history;
 mod lyrics;
 mod model;
 mod music;
+mod rooms;
 mod settings_view;
 mod stats_view;
 mod timer_view;
@@ -46,3 +48,4 @@ fn main() {
                 .detach_and_log_err(cx);
         });
 }
+

@@ -1234,18 +1234,32 @@ impl Render for SettingsPage {
     }
 }
 
-/// Loads every .ttf and .otf in the fonts folder, once, and returns the new
-/// family names. Looks beside the exe (installed) and in assets/fonts (dev).
+/// Embedded font files from assets/fonts so they are always available.
+const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!("../../../assets/fonts/MochiyPopOne-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Monoton-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/PixelifySans[wght].ttf"),
+    include_bytes!("../../../assets/fonts/ReggaeOne-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/RockSalt-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/RuslanDisplay-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/SedgwickAveDisplay-Regular.ttf"),
+];
+
+/// Loads the bundled fonts (plus any extra .ttf/.otf in the fonts folder),
+/// once, and returns the new family names.
 fn load_fonts(cx: &App) -> &'static [String] {
     static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
+        let mut files: Vec<std::borrow::Cow<'static, [u8]>> = BUNDLED_FONTS
+            .iter()
+            .map(|bytes| std::borrow::Cow::Borrowed(*bytes))
+            .collect();
         let beside_exe = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("fonts")));
         let dirs = beside_exe
             .into_iter()
             .chain([PathBuf::from("assets/fonts")]);
-        let mut files = Vec::new();
         for dir in dirs {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -1255,9 +1269,6 @@ fn load_fonts(cx: &App) -> &'static [String] {
                 if let (true, Ok(bytes)) = (is_font, std::fs::read(&path)) {
                     files.push(std::borrow::Cow::Owned(bytes));
                 }
-            }
-            if !files.is_empty() {
-                break;
             }
         }
         let before = cx.text_system().all_font_names();
