@@ -6,27 +6,32 @@ const sixDigits = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1
 
 const membership = (me, env) =>
   env.DB.prepare(
-    "SELECT r.code, r.host_id, r.timer, r.timer_at, r.host_seen, r.wallpaper_v, m.seen_at " +
+    "SELECT r.code, r.host_id, r.wallpaper_v " +
     "FROM members m JOIN rooms r ON r.code = m.code WHERE m.user_id = ?",
   ).bind(me.id).first();
 
-// A host leaving deletes the room for everyone.
+const stubFor = (env, code) => env.ROOM.getByName(code);
+
 async function leave(me, env) {
   const room = await membership(me, env);
-  if (!room) return;
-  if (room.host_id === me.id) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM members WHERE code = ?").bind(room.code),
-      env.DB.prepare("DELETE FROM rooms WHERE code = ?").bind(room.code),
-    ]);
-  } else {
-    await env.DB.prepare("DELETE FROM members WHERE user_id = ?").bind(me.id).run();
-  }
+  if (room) await stubFor(env, room.code).depart(room.code, me.id);
+}
+
+// Deleting closes the room for everyone, and only the host may.
+async function destroy(me, env) {
+  const room = await membership(me, env);
+  if (!room || room.host_id !== me.id) return json({ error: "only the host can do that" }, 403);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM members WHERE code = ?").bind(room.code),
+    env.DB.prepare("DELETE FROM rooms WHERE code = ?").bind(room.code),
+  ]);
+  await stubFor(env, room.code).end();
+  return json({ ok: true });
 }
 
 async function create(me, env) {
   await leave(me, env);
-  const old = Date.now() - 86_400_000;
+  const old = Date.now() - 7 * 86_400_000;
   await env.DB.batch([
     env.DB.prepare("DELETE FROM members WHERE code IN (SELECT code FROM rooms WHERE host_seen < ?)").bind(old),
     env.DB.prepare("DELETE FROM rooms WHERE host_seen < ?").bind(old),
@@ -64,46 +69,57 @@ async function join(me, env, body) {
   return json({ ok: true });
 }
 
-function cleanTimer(t) {
-  if (!t || !["focus", "short", "long"].includes(t.phase)) return null;
-  const n = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
-  return { phase: t.phase, running: t.running === true, remaining: n(t.remaining), total: n(t.total), blur: Math.min(n(t.blur), 100) };
+async function kick(me, env, body) {
+  const room = await membership(me, env);
+  if (!room || room.host_id !== me.id) return json({ error: "only the host can do that" }, 403);
+  const id = String(body.id ?? "");
+  const target = await env.DB.prepare("SELECT 1 FROM members WHERE user_id = ? AND code = ?")
+    .bind(id, room.code).first();
+  if (!target || id === me.id) return json({ error: "they're not in the room" }, 404);
+  await stubFor(env, room.code).depart(room.code, id);
+  return json({ ok: true });
 }
 
-// Called every couple of seconds by everyone in a room.
-async function sync(me, env, body) {
-  let room = await membership(me, env);
-  if (!room) return json({ room: null });
-  const now = Date.now();
-  if (now - room.seen_at > 8000) {
-    await env.DB.prepare("UPDATE members SET seen_at = ? WHERE user_id = ?").bind(now, me.id).run();
+async function newCode(me, env) {
+  const room = await membership(me, env);
+  if (!room || room.host_id !== me.id) return json({ error: "only the host can do that" }, 403);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = sixDigits();
+    const taken = await env.DB.prepare("SELECT 1 FROM rooms WHERE code = ?").bind(code).first();
+    if (taken) continue;
+    await env.DB.batch([
+      env.DB.prepare("UPDATE rooms SET code = ? WHERE code = ?").bind(code, room.code),
+      env.DB.prepare("UPDATE members SET code = ? WHERE code = ?").bind(code, room.code),
+    ]);
+    await stubFor(env, room.code).move();
+    return json({ ok: true });
   }
+  return json({ error: "try again" }, 503);
+}
+
+// Which room am I in? Asked once when the app starts and after changes.
+async function status(me, env) {
+  const room = await membership(me, env);
+  return json({ room: room ? { code: room.code, host: room.host_id === me.id } : null });
+}
+
+async function socket(request, me, env) {
+  const room = await membership(me, env);
+  if (!room) return json({ error: "not in a room" }, 404);
   const host = room.host_id === me.id;
-  const timer = host ? cleanTimer(body.timer) : null;
-  if (timer) {
-    await env.DB.prepare("UPDATE rooms SET timer = ?, timer_at = ?, host_seen = ? WHERE code = ?")
-      .bind(JSON.stringify(timer), now, now, room.code).run();
-    room = { ...room, timer: JSON.stringify(timer), timer_at: now, host_seen: now };
-  }
-  const members = await env.DB.prepare(
-    "SELECT u.id, u.name, u.avatar FROM members m JOIN users u ON u.id = m.user_id " +
-    "WHERE m.code = ? AND m.seen_at > ? ORDER BY u.name",
-  ).bind(room.code, now - 20_000).all();
-  return json({
-    room: {
-      code: room.code,
-      host,
-      host_away: now - room.host_seen > 15_000,
-      timer: JSON.parse(room.timer),
-      age: now - room.timer_at,
-      wallpaper_v: room.wallpaper_v,
-      members: members.results.map((u) => ({
-        id: u.id,
-        name: u.name,
-        avatar: u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=128` : null,
-      })),
-    },
-  });
+  if (host) await env.DB.prepare("UPDATE rooms SET host_seen = ? WHERE code = ?").bind(Date.now(), room.code).run();
+  const user = {
+    id: me.id,
+    name: me.name,
+    avatar: me.avatar ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.png?size=128` : null,
+    host,
+  };
+  const headers = new Headers(request.headers);
+  headers.delete("Authorization");
+  headers.set("x-user", encodeURIComponent(JSON.stringify(user)));
+  headers.set("x-code", room.code);
+  headers.set("x-wallpaper", String(room.wallpaper_v));
+  return stubFor(env, room.code).fetch(new Request(request.url, { headers }));
 }
 
 async function wallpaper(request, me, env) {
@@ -119,14 +135,19 @@ async function wallpaper(request, me, env) {
   const bytes = await request.arrayBuffer();
   if (bytes.byteLength > MAX_WALLPAPER) return json({ error: "picture too large" }, 413);
   const empty = bytes.byteLength === 0;
+  const version = empty ? 0 : Date.now();
   await env.DB.prepare("UPDATE rooms SET wallpaper = ?, wallpaper_v = ? WHERE code = ?")
-    .bind(empty ? null : bytes, empty ? 0 : Date.now(), room.code).run();
+    .bind(empty ? null : bytes, version, room.code).run();
+  await stubFor(env, room.code).setWallpaper(version);
   return json({ ok: true });
 }
 
 export async function rooms(request, url, me, env) {
   if (url.pathname === "/room/wallpaper") return wallpaper(request, me, env);
   const route = `${request.method} ${url.pathname}`;
+  if (route === "GET /room/socket") return socket(request, me, env);
+  if (route === "GET /room") return status(me, env);
+  if (route === "DELETE /room/all") return destroy(me, env);
   if (route === "DELETE /room") {
     await leave(me, env);
     return json({ ok: true });
@@ -134,6 +155,7 @@ export async function rooms(request, url, me, env) {
   const body = await request.json().catch(() => ({}));
   if (route === "POST /room") return create(me, env);
   if (route === "POST /room/join") return join(me, env, body);
-  if (route === "POST /room/sync") return sync(me, env, body);
+  if (route === "POST /room/kick") return kick(me, env, body);
+  if (route === "POST /room/code") return newCode(me, env);
   return json({ error: "not found" }, 404);
 }

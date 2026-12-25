@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-pub const PROVIDERS: [&str; 4] = ["Unison", "lrc.red", "YouLyPlus", "LrcLib"];
+pub const PROVIDERS: [&str; 3] = ["lrc.red", "YouLyPlus", "LrcLib"];
 
 pub struct Word {
     pub start: u64,
@@ -104,7 +104,7 @@ pub fn fetch_all(title: &str, artist: &str, duration_ms: u64) -> Vec<Lyrics> {
         artist: artist.trim_end_matches(" - Topic").trim().to_string(),
         seconds: duration_ms / 1000,
     };
-    let providers: [fn(&Track) -> anyhow::Result<Lyrics>; 4] = [unison, lrc_red, youlyplus, lrclib];
+    let providers: [fn(&Track) -> anyhow::Result<Lyrics>; 3] = [lrc_red, youlyplus, lrclib];
     std::thread::scope(|scope| {
         let track = &track;
         let jobs: Vec<_> = providers
@@ -138,25 +138,6 @@ fn call(request: ureq::Request) -> anyhow::Result<Option<ureq::Response>> {
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-
-fn unison(t: &Track) -> anyhow::Result<Lyrics> {
-    let mut request = get("https://unison.betterlyrics.org/lyrics")
-        .query("song", &t.title)
-        .query("artist", &t.artist);
-    if t.seconds > 0 {
-        request = request.query("duration", &t.seconds.to_string());
-    }
-    let Some(response) = call(request)? else {
-        return Ok(Lyrics::None);
-    };
-    let json: Value = response.into_json()?;
-    let text = json["data"]["lyrics"].as_str().unwrap_or("").trim();
-    Ok(if text.starts_with('<') {
-        from_ttml(text)
-    } else {
-        from_text(text)
-    })
 }
 
 fn lrc_red(t: &Track) -> anyhow::Result<Lyrics> {
@@ -256,51 +237,15 @@ fn lrclib(t: &Track) -> anyhow::Result<Lyrics> {
     Ok(build(record))
 }
 
-/// LRC (with or without word stamps) or untimed text.
-fn from_text(text: &str) -> Lyrics {
-    let timed: Vec<(u64, &str)> = text.lines().filter_map(parse_lrc).collect();
-    if timed.is_empty() {
-        return if text.is_empty() {
-            Lyrics::None
-        } else {
-            Lyrics::Plain(text.to_string())
-        };
-    }
-    let mut real = false;
-    let lines = timed
-        .iter()
-        .enumerate()
-        .map(|(i, &(start, body))| {
-            let end = timed.get(i + 1).map_or(start + 4000, |next| next.0);
-            // "<00:01.00>one <00:01.50>two"
-            let stamped: Vec<(u64, String)> = body
-                .split('<')
-                .filter_map(|part| {
-                    let (time, word) = part.split_once('>')?;
-                    Some((parse_time(time)?, word.to_string()))
-                })
-                .collect();
-            let words = if stamped.is_empty() {
-                estimate(if body.is_empty() { "♪" } else { body }, start, end)
-            } else {
-                real = true;
-                let kana = has_kana(body);
-                (0..stamped.len())
-                    .filter(|&n| !stamped[n].1.trim().is_empty())
-                    .map(|n| {
-                        let until = stamped.get(n + 1).map_or(end, |next| next.0);
-                        word(stamped[n].0, until, stamped[n].1.clone(), kana)
-                    })
-                    .collect()
-            };
-            Line { start, words }
-        })
-        .collect();
-    Lyrics::Synced(lines, real)
-}
-
 /// Apple-style TTML: a `p` per line, a `span` per word or syllable.
 fn from_ttml(text: &str) -> Lyrics {
+    // Only real text nodes: an element's `text()` repeats its first one.
+    fn text_of(node: roxmltree::Node) -> String {
+        node.descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect()
+    }
     let Ok(document) = roxmltree::Document::parse(text) else {
         return Lyrics::None;
     };
@@ -315,7 +260,7 @@ fn from_ttml(text: &str) -> Lyrics {
             continue;
         };
         let end = time(p, "end").unwrap_or(start + 4000);
-        let kana = has_kana(&p.descendants().filter_map(|n| n.text()).collect::<String>());
+        let kana = has_kana(&text_of(p));
         let mut words: Vec<Word> = Vec::new();
         for child in p.children() {
             if child.is_text() {
@@ -333,13 +278,11 @@ fn from_ttml(text: &str) -> Lyrics {
                 continue;
             }
             if let (Some(from), Some(until)) = (time(child, "begin"), time(child, "end")) {
-                let inner: String = child.descendants().filter_map(|n| n.text()).collect();
-                words.push(word(from, until, inner, kana));
+                words.push(word(from, until, text_of(child), kana));
             }
         }
         if words.is_empty() {
-            let inner: String = p.descendants().filter_map(|n| n.text()).collect();
-            words = estimate(inner.trim(), start, end);
+            words = estimate(text_of(p).trim(), start, end);
         } else {
             real = true;
         }
@@ -555,4 +498,19 @@ fn is_cjk(c: char) -> bool {
 
 fn has_kana(text: &str) -> bool {
     text.chars().any(is_kana)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttml_words_are_not_doubled() {
+        let ttml = r#"<tt><body><div><p begin="1.0" end="3.0"><span begin="1.0" end="2.0">my</span> <span begin="2.0" end="3.0">boy</span></p></div></body></tt>"#;
+        let Lyrics::Synced(lines, true) = from_ttml(ttml) else {
+            panic!("expected word timings");
+        };
+        let text: String = lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, "my boy");
+    }
 }

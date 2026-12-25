@@ -227,12 +227,33 @@ impl TimerView {
         if room.as_ref().is_some_and(|r| r.guest.is_some()) && self.timer.is_running() {
             self.timer.toggle(self.now());
         }
+        // The host left and the room is now mine: carry the clock over.
+        if let Some(guest) = self.guest() {
+            if room.as_ref().is_some_and(|r| r.guest.is_none()) {
+                self.take_over(guest);
+            }
+        }
         self.room = room;
         if self.guest().is_none() {
             self.save_earned(false);
         }
         self.refresh_wallpaper(cx);
         cx.notify();
+    }
+
+    fn take_over(&mut self, guest: Guest) {
+        let now = self.now();
+        self.timer.set_phase(guest.phase);
+        let gone = self.timer.remaining(now).saturating_sub(guest.left());
+        if guest.running || !gone.is_zero() {
+            // Started in the past, so the same time is left.
+            self.timer.start(now.saturating_sub(gone));
+            if !guest.running {
+                self.timer.toggle(now);
+            }
+        }
+        // My timer now records this session, so don't count it twice.
+        self.earned = Duration::ZERO;
     }
 
     fn save_earned(&mut self, completed: bool) {
@@ -295,7 +316,8 @@ impl TimerView {
     }
 
     fn now(&self) -> Duration {
-        self.epoch.elapsed()
+        // Offset so a taken-over timer can have started before the app did.
+        self.epoch.elapsed() + Duration::from_secs(86_400)
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

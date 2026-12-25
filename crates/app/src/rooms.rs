@@ -1,8 +1,10 @@
 //! The Rooms page: host or join with a 6-digit code. The host's timer drives
 //! everyone's. The code is only ever shown here, never on the Timer page.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
@@ -10,6 +12,9 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use studyroom_core::{BackgroundKind, Phase};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
 
 use crate::friends::{avatar, button, call, download_people, session_path, Person, SERVER};
 use crate::model::SettingsModel;
@@ -43,9 +48,7 @@ pub struct Guest {
 impl Guest {
     pub fn left(&self) -> Duration {
         if self.running {
-            // Stop counting if the server hasn't been heard from for a while.
-            self.remaining
-                .saturating_sub(self.at.elapsed().min(Duration::from_secs(20)))
+            self.remaining.saturating_sub(self.at.elapsed())
         } else {
             self.remaining
         }
@@ -62,7 +65,7 @@ pub struct Scene {
     pub wallpaper: Option<(String, u32)>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 struct SharedTimer {
     phase: String,
     running: bool,
@@ -72,15 +75,149 @@ struct SharedTimer {
     blur: u32,
 }
 
-#[derive(Clone, Deserialize)]
-struct Room {
+/// What the server sends whenever something in the room changes.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct State {
     code: String,
+    /// My own id, to leave myself out of the kick buttons.
+    you: String,
     host: bool,
     host_away: bool,
     timer: Option<SharedTimer>,
     age: u64,
     wallpaper_v: u64,
     members: Vec<Person>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Room {
+    code: String,
+    host: bool,
+    #[serde(skip)]
+    state: State,
+}
+
+enum Event {
+    Up,
+    State(State),
+    Lost,
+    Closed,
+}
+
+/// The live connection, on its own thread. Dropping it ends the thread.
+struct Link {
+    send: Sender<String>,
+    events: Receiver<Event>,
+}
+
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+fn connect(token: &str) -> Result<Socket> {
+    let url = format!("{}/room/socket", SERVER.replacen("https", "wss", 1));
+    let mut request = url.into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
+    let (socket, _) = tungstenite::connect(request)?;
+    // Short reads, so outgoing messages aren't stuck behind incoming ones.
+    let wait = Some(Duration::from_millis(300));
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(wait)?,
+        MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(wait)?,
+        _ => bail!("unsupported connection"),
+    }
+    Ok(socket)
+}
+
+/// Runs one connection until it drops. `Ok(true)` means stop for good.
+fn talk(
+    socket: &mut Socket,
+    token: &str,
+    wanted: bool,
+    outgoing: &Receiver<String>,
+    events: &Sender<Event>,
+) -> Result<bool> {
+    let (mut pinged, mut heard) = (Instant::now(), Instant::now());
+    // Anything queued while offline is stale; the page sends the current timer.
+    while outgoing.try_recv().is_ok() {}
+    if events.send(Event::Up).is_err() {
+        return Ok(true);
+    }
+    loop {
+        match outgoing.try_recv() {
+            Ok(text) => socket.send(Message::Text(text))?,
+            Err(TryRecvError::Disconnected) => return Ok(true),
+            Err(TryRecvError::Empty) => {}
+        }
+        // Free for the server, and shows whether the line is still alive.
+        if pinged.elapsed() > Duration::from_secs(30) {
+            socket.send(Message::Text("ping".into()))?;
+            pinged = Instant::now();
+        }
+        if heard.elapsed() > Duration::from_secs(75) {
+            bail!("connection went quiet");
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                heard = Instant::now();
+                let Ok(state) = serde_json::from_str::<State>(&text) else {
+                    continue;
+                };
+                download_people(state.members.iter());
+                if wanted && state.wallpaper_v > 0 {
+                    if let Some(path) = wallpaper_path(state.wallpaper_v).filter(|p| !p.exists()) {
+                        if let Err(e) = download_wallpaper(token, &path) {
+                            eprintln!("room wallpaper: {e}");
+                        }
+                    }
+                }
+                if events.send(Event::State(state)).is_err() {
+                    return Ok(true);
+                }
+            }
+            // 4000: the room is gone or we left. 4001: signed in elsewhere.
+            Ok(Message::Close(frame)) => {
+                return match frame.map(|f| u16::from(f.code)) {
+                    Some(4000 | 4001) => Ok(true),
+                    _ => bail!("connection closed"),
+                };
+            }
+            Ok(_) => heard = Instant::now(),
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn open_link(token: String, wanted: bool) -> Link {
+    let (send, outgoing) = mpsc::channel::<String>();
+    let (events_tx, events) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut wait = 2;
+        loop {
+            match connect(&token) {
+                Ok(mut socket) => {
+                    wait = 2;
+                    let done = talk(&mut socket, &token, wanted, &outgoing, &events_tx);
+                    let _ = socket.close(None);
+                    if matches!(done, Ok(true)) {
+                        break;
+                    }
+                }
+                Err(e) => eprintln!("room: {e}"),
+            }
+            if events_tx.send(Event::Lost).is_err() {
+                return;
+            }
+            // Back off, so a broken connection can't hammer the server.
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = (wait * 2).min(60);
+        }
+        let _ = events_tx.send(Event::Closed);
+    });
+    Link { send, events }
 }
 
 fn wallpaper_path(version: u64) -> Option<PathBuf> {
@@ -117,11 +254,18 @@ fn download_wallpaper(token: &str, path: &PathBuf) -> Result<()> {
     Ok(())
 }
 
+fn token() -> Option<String> {
+    session_path().and_then(|p| std::fs::read_to_string(p).ok())
+}
+
 pub struct RoomsPage {
     settings: Entity<SettingsModel>,
     timer: Entity<TimerView>,
     room: Option<Room>,
     heard: Instant,
+    link: Option<Link>,
+    /// The last timer sent as host, and when.
+    sent: Option<(SharedTimer, Instant)>,
     message: String,
     typed: String,
     code_focus: FocusHandle,
@@ -130,7 +274,6 @@ pub struct RoomsPage {
     vertical: bool,
     /// The host picture already uploaded to this room.
     uploaded: Option<(String, Option<String>)>,
-    busy: bool,
 }
 
 impl RoomsPage {
@@ -140,11 +283,19 @@ impl RoomsPage {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // A local check only: nothing here talks to the server.
         cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |page, cx| page.request(None, cx)).is_err() {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            if this.update(cx, |page, cx| page.pump(cx)).is_err() {
                 break;
             }
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+        })
+        .detach();
+        // Am I still in a room from last time?
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |page, cx| page.request(None, cx));
         })
         .detach();
         // Saved as: use host wallpaper, corner, vertical.
@@ -160,6 +311,8 @@ impl RoomsPage {
             timer,
             room: None,
             heard: Instant::now(),
+            link: None,
+            sent: None,
             message: String::new(),
             typed: String::new(),
             code_focus: cx.focus_handle(),
@@ -167,7 +320,6 @@ impl RoomsPage {
             corner,
             vertical,
             uploaded: None,
-            busy: false,
         }
     }
 
@@ -186,79 +338,31 @@ impl RoomsPage {
         }
     }
 
-    /// Optionally create, join or leave, then sync.
+    /// Optionally create, join or leave, then ask which room I'm in.
     fn request(
         &mut self,
         action: Option<(&'static str, &'static str, Value)>,
         cx: &mut Context<Self>,
     ) {
-        let token = session_path().and_then(|p| std::fs::read_to_string(p).ok());
-        let Some(token) = token else {
-            if self.room.take().is_some() {
-                self.show(cx);
-            }
+        let Some(token) = token() else {
             return;
         };
-        // Don't pile up polls on a slow connection.
-        if self.busy && action.is_none() {
-            return;
-        }
-        self.busy = true;
-        let is_host = self.room.as_ref().is_some_and(|r| r.host);
-        let body = if is_host {
-            json!({ "timer": self.timer.read(cx).share(cx) })
-        } else {
-            json!({})
-        };
-        // The host sends the picture when it changes.
-        let picture = {
-            let bg = &self.settings.read(cx).settings.background;
-            (bg.kind == BackgroundKind::Image)
-                .then(|| bg.image_path.clone())
-                .flatten()
-        };
-        let upload = self
-            .room
-            .as_ref()
-            .filter(|r| r.host)
-            .map(|r| (r.code.clone(), picture))
-            .filter(|key| self.uploaded.as_ref() != Some(key));
-        let wanted = self.host_wallpaper;
         let work = cx.background_executor().spawn(async move {
             if let Some((method, path, body)) = action {
                 call(method, path, &token, Some(body))?;
             }
-            if let Some((_, picture)) = &upload {
-                if let Err(e) = upload_wallpaper(&token, picture.clone()) {
-                    eprintln!("room wallpaper: {e}");
-                }
-            }
-            let reply = call("POST", "/room/sync", &token, Some(body))?;
-            let room: Option<Room> = serde_json::from_value(reply["room"].clone())?;
-            if let Some(room) = &room {
-                download_people(room.members.iter());
-                if wanted && !room.host && room.wallpaper_v > 0 {
-                    if let Some(path) = wallpaper_path(room.wallpaper_v).filter(|p| !p.exists()) {
-                        if let Err(e) = download_wallpaper(&token, &path) {
-                            eprintln!("room wallpaper: {e}");
-                        }
-                    }
-                }
-            }
-            Ok::<_, anyhow::Error>((room, upload))
+            let reply = call("GET", "/room", &token, None)?;
+            Ok::<_, anyhow::Error>(serde_json::from_value::<Option<Room>>(
+                reply["room"].clone(),
+            )?)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |page, cx| {
-                page.busy = false;
                 match result {
-                    Ok((room, upload)) => {
-                        if upload.is_some() {
-                            page.uploaded = upload;
-                        }
-                        page.room = room;
-                        page.heard = Instant::now();
+                    Ok(room) => {
                         page.message.clear();
+                        page.enter(room);
                     }
                     Err(e) => page.message = e.to_string(),
                 }
@@ -268,20 +372,144 @@ impl RoomsPage {
         .detach();
     }
 
+    /// Switch rooms: a new room gets a new connection.
+    fn enter(&mut self, room: Option<Room>) {
+        let same = self.room.as_ref().map(|r| &r.code) == room.as_ref().map(|r| &r.code);
+        if same && self.link.is_some() {
+            return;
+        }
+        self.sent = None;
+        self.uploaded = None;
+        self.link = room
+            .as_ref()
+            .and_then(|r| token().map(|t| open_link(t, self.host_wallpaper && !r.host)));
+        self.room = room;
+    }
+
+    /// Twice a second: take in news, and as host send what changed.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.link.is_some() && token().is_none() {
+            self.enter(None);
+            self.show(cx);
+            return;
+        }
+        let mut changed = false;
+        let mut closed = false;
+        while let Some(event) = self.link.as_ref().and_then(|l| l.events.try_recv().ok()) {
+            changed = true;
+            match event {
+                Event::Up => self.sent = None,
+                Event::State(state) => {
+                    self.heard = Instant::now();
+                    self.message.clear();
+                    if let Some(room) = &mut self.room {
+                        // The host can change when someone leaves.
+                        room.host = state.host;
+                        if !state.code.is_empty() {
+                            room.code = state.code.clone();
+                        }
+                        room.state = state;
+                    }
+                }
+                Event::Lost => {
+                    self.message = "Reconnecting...".into();
+                    // Stop a guest's clock until the server is back.
+                    if let Some(room) = &mut self.room {
+                        room.state.host_away = true;
+                    }
+                }
+                Event::Closed => closed = true,
+            }
+        }
+        if closed {
+            self.link = None;
+            self.room = None;
+            self.message = "You're no longer in that room.".into();
+        }
+        if changed {
+            self.show(cx);
+        }
+        if self.room.as_ref().is_some_and(|r| r.host) {
+            self.send_timer(cx);
+            self.send_wallpaper(cx);
+        }
+    }
+
+    /// Sends only on a real change: start, pause, phase, reset or length.
+    fn send_timer(&mut self, cx: &mut Context<Self>) {
+        let value = self.timer.read(cx).share(cx);
+        let Ok(now) = serde_json::from_value::<SharedTimer>(value.clone()) else {
+            return;
+        };
+        let changed = match &self.sent {
+            Some((old, at)) => {
+                let passed = if old.running {
+                    at.elapsed().as_millis() as u64
+                } else {
+                    0
+                };
+                old.phase != now.phase
+                    || old.running != now.running
+                    || old.total != now.total
+                    || old.blur != now.blur
+                    || old.remaining.saturating_sub(passed).abs_diff(now.remaining) > 2000
+            }
+            None => true,
+        };
+        if let (true, Some(link)) = (changed, &self.link) {
+            if link
+                .send
+                .send(json!({ "timer": value }).to_string())
+                .is_ok()
+            {
+                self.sent = Some((now, Instant::now()));
+            }
+        }
+    }
+
+    /// Uploads my picture when it changes.
+    fn send_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let picture = {
+            let bg = &self.settings.read(cx).settings.background;
+            (bg.kind == BackgroundKind::Image)
+                .then(|| bg.image_path.clone())
+                .flatten()
+        };
+        let Some(key) = self.room.as_ref().map(|r| (r.code.clone(), picture)) else {
+            return;
+        };
+        if self.uploaded.as_ref() == Some(&key) {
+            return;
+        }
+        let Some(token) = token() else {
+            return;
+        };
+        let source = key.1.clone();
+        self.uploaded = Some(key);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = upload_wallpaper(&token, source) {
+                    eprintln!("room wallpaper: {e}");
+                }
+            })
+            .detach();
+    }
+
     /// Hand the current room to the Timer page.
     fn show(&mut self, cx: &mut Context<Self>) {
         let scene = self.room.as_ref().map(|room| {
             let guest = (!room.host).then(|| {
-                let timer = room.timer.as_ref();
+                let timer = room.state.timer.as_ref();
                 let phase = match timer.map(|t| t.phase.as_str()) {
                     Some("short") => Phase::ShortBreak,
                     Some("long") => Phase::LongBreak,
                     _ => Phase::Focus,
                 };
-                let running = timer.is_some_and(|t| t.running) && !room.host_away;
+                let running = timer.is_some_and(|t| t.running) && !room.state.host_away;
                 let mut remaining = timer.map_or(0, |t| t.remaining);
-                if running {
-                    remaining = remaining.saturating_sub(room.age);
+                // Even with the host away, time passed until it left counts.
+                if timer.is_some_and(|t| t.running) {
+                    remaining = remaining.saturating_sub(room.state.age);
                 }
                 Guest {
                     phase,
@@ -291,15 +519,15 @@ impl RoomsPage {
                     at: self.heard,
                 }
             });
-            let wallpaper = (self.host_wallpaper && !room.host && room.wallpaper_v > 0)
-                .then(|| wallpaper_path(room.wallpaper_v))
+            let wallpaper = (self.host_wallpaper && !room.host && room.state.wallpaper_v > 0)
+                .then(|| wallpaper_path(room.state.wallpaper_v))
                 .flatten()
                 .filter(|p| p.exists())
                 .and_then(|p| p.to_str().map(str::to_string))
-                .map(|p| (p, room.timer.as_ref().map_or(0, |t| t.blur)));
+                .map(|p| (p, room.state.timer.as_ref().map_or(0, |t| t.blur)));
             Scene {
                 guest,
-                members: room.members.clone(),
+                members: room.state.members.clone(),
                 corner: self.corner,
                 vertical: self.vertical,
                 wallpaper,
@@ -361,97 +589,116 @@ impl Render for RoomsPage {
             return page.child("Sign in with Discord on the Friends page first.");
         }
 
-        let page =
-            match &self.room {
-                None => {
-                    let typed = if self.typed.is_empty() {
-                        "Type the 6-digit code".to_string()
-                    } else {
-                        self.typed.clone()
-                    };
-                    page.child(
-                        div()
-                            .flex()
-                            .child(button("host", "Host a room", p).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.request(Some(("POST", "/room", json!({}))), cx);
-                                },
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                button("room-code", &typed, p)
-                                    .w(px(220.))
-                                    .track_focus(&self.code_focus)
-                                    .focus(|s| s.border_color(rgb(p.accent)))
-                                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                                        match e.keystroke.key.as_str() {
-                                            "enter" => this.join(cx),
-                                            "backspace" => {
-                                                this.typed.pop();
-                                            }
-                                            k if k.len() == 1
-                                                && k.as_bytes()[0].is_ascii_digit()
-                                                && this.typed.len() < 6 =>
-                                            {
-                                                this.typed.push_str(k);
-                                            }
-                                            _ => return,
+        let page = match &self.room {
+            None => {
+                let typed = if self.typed.is_empty() {
+                    "Type the 6-digit code".to_string()
+                } else {
+                    self.typed.clone()
+                };
+                page.child(
+                    div()
+                        .flex()
+                        .child(button("host", "Host a room", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.request(Some(("POST", "/room", json!({}))), cx);
+                            },
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button("room-code", &typed, p)
+                                .w(px(220.))
+                                .track_focus(&self.code_focus)
+                                .focus(|s| s.border_color(rgb(p.accent)))
+                                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                                    match e.keystroke.key.as_str() {
+                                        "enter" => this.join(cx),
+                                        "backspace" => {
+                                            this.typed.pop();
                                         }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                button("join", "Join", p)
-                                    .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
-                            ),
-                    )
-                }
-                Some(room) => {
-                    let leave = if room.host {
-                        "Delete room"
-                    } else {
-                        "Leave room"
-                    };
-                    let note = if room.host {
-                        "You're hosting. Start the timer on the Timer page."
-                    } else if room.host_away {
-                        "The host is away."
-                    } else {
-                        "The host runs the timer."
-                    };
-                    page.child(
-                        div()
-                            .text_size(px(48.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(room.code.clone()),
-                    )
-                    .child(note)
-                    .child(
+                                        k if k.len() == 1
+                                            && k.as_bytes()[0].is_ascii_digit()
+                                            && this.typed.len() < 6 =>
+                                        {
+                                            this.typed.push_str(k);
+                                        }
+                                        _ => return,
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button("join", "Join", p)
+                                .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
+                        ),
+                )
+            }
+            Some(room) => {
+                let note = if room.host {
+                    "You're hosting. Start the timer on the Timer page."
+                } else if room.state.host_away {
+                    "The host is away."
+                } else {
+                    "The host runs the timer."
+                };
+                page.child(
+                    div()
+                        .text_size(px(48.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(room.code.clone()),
+                )
+                .child(note)
+                .child(div().flex().flex_wrap().gap_4().children(
+                    room.state.members.iter().enumerate().map(|(i, person)| {
+                        let id = person.id.clone();
+                        let can_kick = room.host && person.id != room.state.you;
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap_4()
-                            .children(room.members.iter().map(|person| {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(avatar(person, 56.))
-                                    .child(div().text_size(px(12.)).child(person.name.clone()))
-                            })),
-                    )
-                    .child(div().flex().child(
-                        button("leave", leave, p).on_click(cx.listener(|this, _, _, cx| {
-                            this.request(Some(("DELETE", "/room", json!({}))), cx);
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(avatar(person, 56.))
+                            .child(div().text_size(px(12.)).child(person.name.clone()))
+                            .children(can_kick.then(|| {
+                                button(("kick", i), "Kick", p).text_size(px(12.)).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let body = json!({ "id": id.clone() });
+                                        this.request(Some(("POST", "/room/kick", body)), cx);
+                                    }),
+                                )
+                            }))
+                    }),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("leave", "Leave room", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.request(Some(("DELETE", "/room", json!({}))), cx);
+                            },
+                        )))
+                        .children(room.host.then(|| {
+                            button("new-code", "New code", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.request(Some(("POST", "/room/code", json!({}))), cx);
+                                },
+                            ))
+                        }))
+                        .children(room.host.then(|| {
+                            button("delete", "Delete room", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.request(Some(("DELETE", "/room/all", json!({}))), cx);
+                                },
+                            ))
                         })),
-                    ))
-                }
-            };
+                )
+            }
+        };
 
         let mut corners = div().flex().flex_wrap().gap_2();
         for (i, (label, corner)) in CORNERS.into_iter().enumerate() {
@@ -494,6 +741,9 @@ impl Render for RoomsPage {
                     |this, _, _, cx| {
                         this.host_wallpaper = !this.host_wallpaper;
                         this.save_prefs();
+                        // Reconnect, so the picture is fetched if now wanted.
+                        this.link = None;
+                        this.enter(this.room.clone());
                         this.show(cx);
                     },
                 )),

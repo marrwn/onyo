@@ -1,4 +1,5 @@
 import { rooms } from "./rooms.js";
+export { Room } from "./room.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 const json = (body, status = 200) => Response.json(body, { status });
@@ -122,7 +123,7 @@ async function friends(me, env) {
     // Progress is only ever returned for mutual friends.
     friends: mutual.results.map((u) => ({
       ...person(u),
-      state: now() - u.seen_at < 90 ? u.state : "offline",
+      state: now() - u.seen_at < 1500 ? u.state : "offline",
       stats: JSON.parse(u.stats),
     })),
     requests: incoming.results.map(person),
@@ -158,7 +159,7 @@ export default {
         .bind(me.id, id).run();
       return json({ ok: true });
     }
-    // Heartbeat: the app sends this every 30 to 60 seconds while open.
+    // Sent when the status changes, and every 10 minutes while the app is open.
     if (route === "PUT /status") {
       if (!["focus", "break", "idle"].includes(body.state)) return json({ error: "bad state" }, 400);
       await env.DB.prepare("UPDATE users SET state = ?, seen_at = ?, stats = ? WHERE id = ?")
