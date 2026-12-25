@@ -34,7 +34,7 @@ study-network = { path = "../network" }
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
+windows = { version = "0.62", features = [
     "Foundation",
     "Media_Control",
     "Storage_Streams",
