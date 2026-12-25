@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 use study_network::{self as update, Release, REPO, VERSION, WEBSITE};
 use studyroom_core::{
@@ -17,10 +19,17 @@ use crate::wallpaper;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
-    Appearance,
     Timer,
     Changelog,
     About,
+}
+
+/// Tabs of the slide-in panel on the Timer page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Timer,
+    Clock,
+    Background,
 }
 
 enum UpdateState {
@@ -35,7 +44,13 @@ enum UpdateState {
 pub struct SettingsPage {
     settings: Entity<SettingsModel>,
     pub section: Section,
+    /// `Some` when this view is the Timer page panel, not the full page.
+    drawer: Option<Tab>,
     name_focus: FocusHandle,
+    /// Number fields: focus, short break, long break, sessions.
+    number_focus: [FocusHandle; 4],
+    /// (field, typed text) not yet saved.
+    draft: Option<(usize, String)>,
     /// Which color of the custom theme the picker edits.
     role: ColorRole,
     /// Destructive actions need a second click.
@@ -47,20 +62,74 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::build(settings, cx);
+        // Quiet check at startup; the result shows on the About tab.
+        page.check_updates(cx);
+        page
+    }
+
+    /// The panel shown on the Timer page. It skips the update check.
+    pub fn drawer(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::build(settings, cx);
+        page.drawer = Some(Tab::Timer);
+        page
+    }
+
+    fn build(settings: Entity<SettingsModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        let mut page = Self {
+        load_fonts(cx);
+        Self {
             settings,
             section: Section::General,
+            drawer: None,
             name_focus: cx.focus_handle(),
+            number_focus: std::array::from_fn(|_| cx.focus_handle()),
+            draft: None,
             role: ColorRole::Accent,
             confirm_reset: false,
             confirm_delete: false,
             message: None,
             update: UpdateState::Idle,
+        }
+    }
+
+    fn drawer_body(&self, tab: Tab, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
+        let mut tabs = div().flex().gap_1();
+        for (i, (label, t)) in [
+            ("Timer", Tab::Timer),
+            ("Clock", Tab::Clock),
+            ("Background", Tab::Background),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                chip(("drawer-tab", i), label, tab == t, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.drawer = Some(t);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let body = match tab {
+            Tab::Timer => self.timer(cx, p, s),
+            Tab::Clock => self.clock_section(cx, p, s),
+            Tab::Background => column()
+                .gap_6()
+                .child(self.look(cx, p, s))
+                .child(self.background(cx, p, s)),
         };
-        // Quiet check at startup; the result shows on the About tab.
-        page.check_updates(cx);
-        page
+        column().size_full().p_4().child(tabs).child(
+            div()
+                .id("drawer-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body.w_full().flex_none()),
+        )
     }
 
     fn check_updates(&mut self, cx: &mut Context<Self>) {
@@ -307,15 +376,37 @@ impl SettingsPage {
                     cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.mode = mode)),
                 ));
         }
-        let mut fonts = div().flex().gap_1();
-        for (i, (label, font)) in [("Default", ""), ("Mono", "Consolas"), ("Serif", "Georgia")]
-            .into_iter()
-            .enumerate()
-        {
-            fonts = fonts.child(chip(("font", i), label, s.ui.font == font, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.font = font.to_string())),
-            ));
-        }
+        let current_font = s.ui.font.clone();
+        let font_label = if current_font.is_empty() {
+            "System Default".to_string()
+        } else {
+            current_font.clone()
+        };
+        let extra_fonts = load_fonts(cx);
+        let settings_entity = self.settings.clone();
+        let fonts = Button::new("app-font-menu")
+            .label(font_label)
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices: Vec<(String, String)> = [
+                    ("System Default".to_string(), String::new()),
+                    ("Mono (Consolas)".to_string(), "Consolas".to_string()),
+                    ("Serif (Georgia)".to_string(), "Georgia".to_string()),
+                ]
+                .into_iter()
+                .chain(extra_fonts.iter().map(|f| (f.clone(), f.clone())))
+                .collect();
+                for (label, value) in choices {
+                    let settings = settings_entity.clone();
+                    let checked = current_font == value;
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let font = value.clone();
+                            settings.update(cx, |m, cx| m.edit(cx, move |s| s.ui.font = font));
+                        },
+                    ));
+                }
+                menu
+            });
         let adaptive = switch("wallpaper-colors", s.ui.wallpaper_colors, p).on_click(cx.listener(
             |this, _, _, cx| this.edit(cx, |s| s.ui.wallpaper_colors = !s.ui.wallpaper_colors),
         ));
@@ -617,26 +708,212 @@ impl SettingsPage {
             .child(plus)
     }
 
+    /// Saves what was typed. Empty text keeps the old value.
+    fn commit(&mut self, cx: &mut Context<Self>, field: fn(&mut Settings) -> &mut u32) {
+        if let Some((_, text)) = self.draft.take() {
+            if let Ok(value) = text.parse() {
+                self.edit(cx, |s| *field(s) = value);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A box to type a number in. Enter or clicking elsewhere saves it.
+    fn number_input(
+        &self,
+        cx: &mut Context<Self>,
+        p: Palette,
+        index: usize,
+        value: u32,
+        field: fn(&mut Settings) -> &mut u32,
+    ) -> Div {
+        let text = match &self.draft {
+            Some((i, text)) if *i == index => text.clone(),
+            _ => value.to_string(),
+        };
+        let input = div()
+            .id(("number", index))
+            .track_focus(&self.number_focus[index])
+            .flex()
+            .justify_center()
+            .w(px(72.))
+            .py_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgba(0x80808055))
+            .bg(rgba(0x80808018))
+            .cursor_text()
+            .focus(|style| style.border_color(rgb(p.accent)))
+            .child(text)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.control || key.modifiers.platform {
+                    return;
+                }
+                cx.stop_propagation();
+                // Typing replaces the old number; backspace edits it.
+                let typed = this
+                    .draft
+                    .as_ref()
+                    .filter(|d| d.0 == index)
+                    .map(|d| d.1.clone());
+                match key.key.as_str() {
+                    "enter" => this.commit(cx, field),
+                    "escape" => this.draft = None,
+                    "backspace" => {
+                        let mut text = typed.unwrap_or_else(|| value.to_string());
+                        text.pop();
+                        this.draft = Some((index, text));
+                    }
+                    _ => {
+                        let Some(c) = key.key_char.as_ref().and_then(|t| t.chars().next()) else {
+                            return;
+                        };
+                        let mut text = typed.unwrap_or_default();
+                        if c.is_ascii_digit() && text.len() < 3 {
+                            text.push(c);
+                            this.draft = Some((index, text));
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.draft.as_ref().is_some_and(|d| d.0 == index) {
+                    this.commit(cx, field);
+                }
+            }));
+        div().child(input)
+    }
+
+    fn music_options(&self, cx: &mut Context<Self>, p: Palette) -> Div {
+        let (corner, size) = {
+            let model = self.settings.read(cx);
+            (model.music_corner, model.music_size)
+        };
+        const CORNERS: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
+        let model = self.settings.clone();
+        let corners = Button::new("music-corner")
+            .label(CORNERS[corner])
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                CORNERS
+                    .into_iter()
+                    .enumerate()
+                    .fold(menu, |menu, (i, label)| {
+                        let model = model.clone();
+                        menu.item(PopupMenuItem::new(label).checked(corner == i).on_click(
+                            move |_, _, cx| {
+                                model.update(cx, |m, cx| m.set_music_card(i, m.music_size, cx));
+                            },
+                        ))
+                    })
+            });
+        let visible = self.settings.read(cx).music_visible;
+        let show = switch("music-visible", visible, p).on_click(cx.listener(|this, _, _, cx| {
+            this.settings.update(cx, |m, cx| m.toggle_music_card(cx));
+        }));
+        let mut sizes = div().flex().gap_1();
+        for (i, label) in ["Small", "Medium", "Large"].into_iter().enumerate() {
+            sizes = sizes.child(chip(("music-size", i), label, size == i, p).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.settings
+                        .update(cx, |m, cx| m.set_music_card(m.music_corner, i, cx));
+                }),
+            ));
+        }
+        let lyrics_on = self.settings.read(cx).music_lyrics;
+        let lyrics =
+            switch("music-lyrics", lyrics_on, p).on_click(cx.listener(|this, _, _, cx| {
+                this.settings.update(cx, |m, cx| m.toggle_lyrics(cx));
+            }));
+        let model = self.settings.read(cx);
+        let (chosen, glow_on) = (model.lyrics_provider, model.lyrics_glow);
+        let found = model.lyrics_found.clone();
+        let glow = switch("lyrics-glow", glow_on, p).on_click(cx.listener(|this, _, _, cx| {
+            this.settings.update(cx, |m, cx| m.toggle_glow(cx));
+        }));
+        let mut providers = div().flex().flex_col().gap_1().p_2();
+        let names = std::iter::once("Auto").chain(crate::lyrics::PROVIDERS);
+        for (i, name) in names.enumerate() {
+            // What this provider has for the song that is playing.
+            let badge = i.checked_sub(1).and_then(|n| found.get(n)).map(|&kind| {
+                div()
+                    .px_3()
+                    .rounded_full()
+                    .bg(rgba(0x80808040))
+                    .text_size(px(12.))
+                    .child(kind)
+            });
+            providers = providers.child(
+                div()
+                    .id(("provider", i))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(rgba(if chosen == i { 0x80808030 } else { 0x00000000 }))
+                    .hover(|s| s.bg(rgba(0x80808040)))
+                    .child(name)
+                    .children(badge)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings
+                            .update(cx, |m, cx| m.set_lyrics_provider(i, cx));
+                    })),
+            );
+        }
+        group(
+            "Music card",
+            vec![
+                row(p, "Show", "On the timer page.", show),
+                row(p, "Lyrics", "Looked up online.", lyrics),
+                row(p, "Lyrics glow", "A soft light around sung words.", glow),
+                titled("Lyrics provider", providers),
+                row(p, "Position", "Corner of the timer panel.", corners),
+                row(p, "Size", "How big the card is.", sizes),
+            ],
+        )
+    }
+
     fn timer(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
         let t = &s.timer;
-        let focus = self.stepper(cx, p, "focus", t.focus_minutes, 5, |s| {
-            &mut s.timer.focus_minutes
-        });
-        let short = self.stepper(cx, p, "short", t.short_break_minutes, 1, |s| {
+        let focus = self.number_input(cx, p, 0, t.focus_minutes, |s| &mut s.timer.focus_minutes);
+        let short = self.number_input(cx, p, 1, t.short_break_minutes, |s| {
             &mut s.timer.short_break_minutes
         });
-        let long = self.stepper(cx, p, "long", t.long_break_minutes, 5, |s| {
+        let long = self.number_input(cx, p, 2, t.long_break_minutes, |s| {
             &mut s.timer.long_break_minutes
         });
-        let cycle = self.stepper(cx, p, "cycle", t.sessions_per_cycle, 1, |s| {
+        let cycle = self.number_input(cx, p, 3, t.sessions_per_cycle, |s| {
             &mut s.timer.sessions_per_cycle
         });
+        let length = |title: &'static str, control: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .w(px(100.))
+                .rounded_lg()
+                .bg(rgba(0x80808020))
+                .child(div().text_size(px(12.)).child(title))
+                .child(control)
+        };
         let lengths = group(
-            "Lengths",
+            "Lengths (minutes)",
             vec![
-                row(p, "Focus", "Minutes.", focus),
-                row(p, "Short break", "Minutes.", short),
-                row(p, "Long break", "Minutes.", long),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .p_2()
+                    .child(length("Focus", focus))
+                    .child(length("Short break", short))
+                    .child(length("Long break", long)),
                 row(p, "Sessions", "Focus sessions before a long break.", cycle),
             ],
         );
@@ -677,45 +954,114 @@ impl SettingsPage {
             .gap_6()
             .child(lengths)
             .child(behavior)
-            .child(self.clock_section(cx, p, s))
+            .child(self.music_options(cx, p))
+            // The panel has its own Clock tab.
+            .children(self.drawer.is_none().then(|| self.clock_section(cx, p, s)))
             .child(shortcuts)
     }
 
     fn clock_section(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
         let clock = &s.clock;
 
-        let mut styles = div().flex().flex_wrap().gap_1();
+        let mut styles = div().flex().flex_wrap().gap_2().p_2();
         for (i, style) in ClockStyle::ALL.into_iter().enumerate() {
+            let preview = match style {
+                ClockStyle::TabularDigital => div().text_size(px(24.)).child("25:00"),
+                ClockStyle::DotMatrix => div().text_size(px(24.)).child("∷∷∷∷"),
+                ClockStyle::MinimalPill => div()
+                    .px_3()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgba(0x808080aa))
+                    .child("25:00"),
+                ClockStyle::ProgressRing => div()
+                    .size(px(34.))
+                    .rounded_full()
+                    .border_4()
+                    .border_color(rgb(p.accent)),
+                ClockStyle::AnalogCompact => div()
+                    .w(px(70.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(rgba(0x80808055))
+                    .child(div().w(px(44.)).h_full().rounded_full().bg(rgb(p.accent))),
+            };
             styles = styles.child(
-                chip(("clock-style", i), style.label(), clock.style == style, p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockStyle(style)));
-                    }),
-                ),
+                card(
+                    ("clock-style", i),
+                    preview,
+                    style.label(),
+                    clock.style == style,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockStyle(style)));
+                })),
             );
         }
 
-        let mut sizes = div().flex().gap_1();
+        let mut sizes = div().flex().flex_wrap().gap_2().p_2();
         for (i, size) in ClockSize::ALL.into_iter().enumerate() {
+            let preview = div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(14. + 6. * i as f32))
+                .child("25:00");
             sizes = sizes.child(
-                chip(("clock-size", i), size.label(), clock.size == size, p).on_click(cx.listener(
+                card(
+                    ("clock-size", i),
+                    preview,
+                    size.label(),
+                    clock.size == size,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockSize(size)));
+                })),
+            );
+        }
+
+        // Built-in presets first, then the files in the fonts folder.
+        let custom = s.ui.clock_family.clone();
+        let mut fonts = div().flex().flex_wrap().gap_2().p_2();
+        for (i, font) in ClockFont::ALL.into_iter().enumerate() {
+            let selected = custom.is_empty() && clock.font == font;
+            let mut preview = div().text_size(px(26.)).child("25:00");
+            if let Some(family) = font.family() {
+                preview = preview.font_family(family);
+            }
+            fonts = fonts.child(
+                card(("clock-font", i), preview, font.label(), selected, p).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockSize(size)));
+                        this.edit(cx, |s| {
+                            s.ui.clock_family.clear();
+                            s.clock.apply(ClockCommand::SetClockFont(font));
+                        });
+                    },
+                )),
+            );
+        }
+        for (i, name) in load_fonts(cx).iter().enumerate() {
+            let preview = div()
+                .font_family(name.clone())
+                .text_size(px(26.))
+                .child("25:00");
+            let selected = &custom == name;
+            let name = name.clone();
+            fonts = fonts.child(
+                card(("file-font", i), preview, &name.clone(), selected, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let name = name.clone();
+                        this.edit(cx, move |s| s.ui.clock_family = name);
                     },
                 )),
             );
         }
 
-        let mut fonts = div().flex().gap_1();
-        for (i, font) in ClockFont::ALL.into_iter().enumerate() {
-            fonts = fonts.child(
-                chip(("clock-font", i), font.label(), clock.font == font, p).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.edit(cx, |s| s.clock.apply(ClockCommand::SetClockFont(font)));
-                    },
-                )),
-            );
-        }
+        let progress_switch = switch("show-progress", s.ui.show_progress, p).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.edit(cx, |s| s.ui.show_progress = !s.ui.show_progress);
+            },
+        ));
 
         let mut anchors = div().flex().flex_wrap().gap_1();
         for (i, anchor) in ClockAnchor::ALL.into_iter().enumerate() {
@@ -740,7 +1086,9 @@ impl SettingsPage {
             .font_weight(FontWeight::BOLD)
             .text_size(px(32. * clock.effective_scale()))
             .child("25:00");
-        if let Some(family) = clock.font.family() {
+        if !s.ui.clock_family.is_empty() {
+            preview_text = preview_text.font_family(s.ui.clock_family.clone());
+        } else if let Some(family) = clock.font.family() {
             preview_text = preview_text.font_family(family);
         }
         let preview = div()
@@ -775,7 +1123,10 @@ impl SettingsPage {
 
         let reset_btn = chip("clock-reset", "Reset Clock Defaults", false, p).on_click(
             cx.listener(|this, _, _, cx| {
-                this.edit(cx, |s| s.clock.apply(ClockCommand::ResetClockCustomization));
+                this.edit(cx, |s| {
+                    s.ui.clock_family.clear();
+                    s.clock.apply(ClockCommand::ResetClockCustomization);
+                });
             }),
         );
 
@@ -783,14 +1134,15 @@ impl SettingsPage {
             "Clock",
             vec![
                 div().p_4().child(preview),
+                titled("Style", styles),
                 row(
                     p,
-                    "Style",
-                    "Digital, dot matrix, minimal, ring, or analog.",
-                    styles,
+                    "Progress bar",
+                    "Show one under the clock.",
+                    progress_switch,
                 ),
-                row(p, "Size", "Scale preset for the countdown readout.", sizes),
-                row(p, "Font", "With safe fallback if not installed.", fonts),
+                titled("Size", sizes),
+                titled("Font", fonts),
                 row(p, "Anchor", "Position inside the timer panel.", anchors),
                 row(
                     p,
@@ -847,22 +1199,12 @@ impl Render for SettingsPage {
             (model.palette(), model.settings.clone())
         };
 
+        if let Some(tab) = self.drawer {
+            return self.drawer_body(tab, cx, p, &s).into_any_element();
+        }
+
         let (title, body) = match self.section {
             Section::General => ("General", self.general(cx, p, &s)),
-            Section::Appearance => (
-                "Appearance",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(self.look(cx, p, &s))
-                    .child(group(
-                        "Themes",
-                        vec![div().p_5().child(self.appearance(cx, p, &s))],
-                    ))
-                    .child(self.background(cx, p, &s))
-                    .child(self.reset(cx, p)),
-            ),
             Section::Timer => ("Timer", self.timer(cx, p, &s)),
             Section::Changelog => ("Changelog", self.changelog(p)),
             Section::About => ("About", self.about(cx, p)),
@@ -888,7 +1230,44 @@ impl Render for SettingsPage {
                     .child(title),
             )
             .child(body.w_full().max_w(px(780.)).flex_none())
+            .into_any_element()
     }
+}
+
+/// Loads every .ttf and .otf in the fonts folder, once, and returns the new
+/// family names. Looks beside the exe (installed) and in assets/fonts (dev).
+fn load_fonts(cx: &App) -> &'static [String] {
+    static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let beside_exe = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("fonts")));
+        let dirs = beside_exe
+            .into_iter()
+            .chain([PathBuf::from("assets/fonts")]);
+        let mut files = Vec::new();
+        for dir in dirs {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let is_font = path.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")
+                });
+                if let (true, Ok(bytes)) = (is_font, std::fs::read(&path)) {
+                    files.push(std::borrow::Cow::Owned(bytes));
+                }
+            }
+            if !files.is_empty() {
+                break;
+            }
+        }
+        let before = cx.text_system().all_font_names();
+        if let Err(e) = cx.text_system().add_fonts(files) {
+            eprintln!("fonts: {e}");
+        }
+        let mut names = cx.text_system().all_font_names();
+        names.retain(|name| !before.contains(name));
+        names
+    })
 }
 
 fn mode_of(p: Palette) -> Mode {
@@ -946,6 +1325,62 @@ fn theme_card(
         )
 }
 
+/// A heading above a grid of cards.
+fn titled(title: &'static str, grid: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .pt_3()
+        .child(div().px_3().child(title))
+        .child(grid)
+}
+
+/// A clickable preview with its name under it.
+fn card(
+    id: impl Into<ElementId>,
+    preview: Div,
+    label: &str,
+    selected: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .w(px(112.))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.8))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .h(px(72.))
+                .overflow_hidden()
+                .rounded_lg()
+                .border_2()
+                .border_color(if selected {
+                    rgb(p.text)
+                } else {
+                    rgb(p.panel_border)
+                })
+                .bg(rgba(0x80808020))
+                .child(preview),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(rgb(if selected { p.text } else { p.muted_text }))
+                .child(label.to_string()),
+        )
+}
+
 /// A titled card whose rows are separated by thin lines.
 fn group(title: &'static str, rows: Vec<Div>) -> Div {
     let mut card = div()
@@ -981,6 +1416,7 @@ fn row(
     div()
         .flex()
         .items_center()
+        .flex_wrap()
         .justify_between()
         .gap_4()
         .px_5()
@@ -990,12 +1426,12 @@ fn row(
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(200.))
                 .gap_1()
                 .child(title)
                 .child(div().text_color(rgb(p.muted_text)).child(about.into())),
         )
-        .child(div().flex_none().child(control))
+        .child(div().flex_none().max_w_full().child(control))
 }
 
 /// An on/off switch. Attach `.on_click(...)` at the call site.

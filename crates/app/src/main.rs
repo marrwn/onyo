@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod chime;
 mod history;
+mod lyrics;
 mod model;
 mod music;
 mod settings_view;
@@ -34,7 +35,7 @@ fn main() {
 
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(900.), px(600.)),
+                    size(px(1200.), px(900.)),
                     cx,
                 ))),
 

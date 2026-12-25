@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
-use crate::model::SettingsModel;
+use crate::model::{is_dark, SettingsModel};
 use crate::settings_view::{Section, SettingsPage};
 use crate::stats_view::StatsPage;
 use crate::timer_view::TimerView;
@@ -19,6 +20,7 @@ enum Page {
 }
 
 const SIDEBAR_WIDTH: f32 = 220.0;
+const PANEL_WIDTH: f32 = 420.0;
 
 pub struct AppView {
     settings: Entity<SettingsModel>,
@@ -28,6 +30,13 @@ pub struct AppView {
     stats_page: Entity<StatsPage>,
     /// Glass setting last sent to the OS window.
     applied_glass: Option<bool>,
+    /// Light or dark last given to the kit's own components (menus).
+    applied_dark: Option<bool>,
+    /// The sidebar is showing the timer settings instead of the pages.
+    customize: bool,
+    /// Sidebar width before and after the latest change, for the animation.
+    width_from: f32,
+    width_to: f32,
 }
 
 impl AppView {
@@ -37,13 +46,22 @@ impl AppView {
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
         let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
+        let width = if settings.read(cx).settings.ui.sidebar_collapsed {
+            0.
+        } else {
+            SIDEBAR_WIDTH
+        };
         Self {
+            customize: false,
+            width_from: width,
+            width_to: width,
             stats_page,
             settings,
             page: Page::Home,
             timer,
             settings_page,
             applied_glass: None,
+            applied_dark: None,
         }
     }
 }
@@ -73,6 +91,17 @@ impl Render for AppView {
             self.applied_glass = Some(glass);
         }
 
+        let dark = is_dark(p);
+        if self.applied_dark != Some(dark) {
+            let mode = if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            Theme::change(mode, Some(window), cx);
+            self.applied_dark = Some(dark);
+        }
+
         let page = self.page;
         let content = match page {
             Page::Home => self.timer.clone().into_any_element(),
@@ -84,11 +113,19 @@ impl Render for AppView {
 
         // Translucent when glassy, so the OS blur shows through.
         let alpha = if glass { 0xb0 } else { 0xff };
-        let (from, to) = if hidden {
-            (SIDEBAR_WIDTH, 0.)
+        let customize = self.customize && page == Page::Home;
+        let target = if customize {
+            PANEL_WIDTH
+        } else if hidden {
+            0.
         } else {
-            (0., SIDEBAR_WIDTH)
+            SIDEBAR_WIDTH
         };
+        if target != self.width_to {
+            self.width_from = self.width_to;
+            self.width_to = target;
+        }
+        let (from, to) = (self.width_from, self.width_to);
         let mut sidebar = div()
             .flex()
             .flex_col()
@@ -98,7 +135,18 @@ impl Render for AppView {
             .py_3()
             .gap_1()
             .bg(rgba((p.rail_bg << 8) | alpha));
-        if page == Page::Settings {
+        if customize {
+            let panel = self.timer.read(cx).settings_panel();
+            sidebar = sidebar.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w(px(PANEL_WIDTH))
+                    .child(panel),
+            );
+        } else if page == Page::Settings {
             let current = self.settings_page.read(cx).section;
             sidebar = sidebar.child(nav_item("nav-back", "back", "Back", false, p).on_click(
                 cx.listener(|this, _, _, cx| {
@@ -108,7 +156,6 @@ impl Render for AppView {
             ));
             for (id, icon_name, label, section) in [
                 ("nav-general", "users", "General", Section::General),
-                ("nav-appearance", "panel", "Appearance", Section::Appearance),
                 ("nav-timer", "clock", "Timer", Section::Timer),
                 ("nav-changelog", "list", "Changelog", Section::Changelog),
                 ("nav-about", "info", "About", Section::About),
@@ -155,46 +202,72 @@ impl Render for AppView {
                 );
         }
         let sidebar = sidebar.with_animation(
-            ("sidebar", hidden as usize),
+            ("sidebar", to as usize),
             Animation::new(Duration::from_millis(180)).with_easing(ease_in_out),
             move |el, t| el.w(px(from + (to - from) * t)),
         );
 
+        let fullscreen = window.is_fullscreen();
+
         // Title bar: part of the frame around the wallpaper.
-        let title_bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(38.))
-            .text_color(frame_text)
-            .child(
-                div()
-                    .id("toggle-sidebar")
-                    .px_3()
-                    .cursor_pointer()
-                    .child(icon("panel", 18., frame_text))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .h_full()
-                    .items_center()
-                    .px_2()
-                    .text_size(px(13.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child("studyroom"),
-            )
-            .child(window_button("win-min", WindowControlArea::Min, frame_text))
-            .child(window_button("win-max", WindowControlArea::Max, frame_text))
-            .child(window_button(
-                "win-close",
-                WindowControlArea::Close,
-                frame_text,
-            ));
+        // In fullscreen, shrink to match the other sides (8px) and hide contents.
+        let title_bar = if fullscreen {
+            div().flex_none().h(px(8.))
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(38.))
+                .text_color(frame_text)
+                .child(
+                    div()
+                        .id("toggle-sidebar")
+                        .px_3()
+                        .cursor_pointer()
+                        .child(icon("panel", 18., frame_text))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // While customizing, this button just closes the panel.
+                            if this.customize && this.page == Page::Home {
+                                this.customize = false;
+                                cx.notify();
+                            } else {
+                                this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("toggle-customize")
+                        .pl_1()
+                        .pr_3()
+                        .cursor_pointer()
+                        .child(icon("sliders", 18., frame_text))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.customize = !(this.customize && this.page == Page::Home);
+                            this.page = Page::Home;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .h_full()
+                        .items_center()
+                        .px_2()
+                        .text_size(px(13.))
+                        .window_control_area(WindowControlArea::Drag)
+                        .child("studyroom"),
+                )
+                .child(window_button("win-min", WindowControlArea::Min, frame_text))
+                .child(window_button("win-max", WindowControlArea::Max, frame_text))
+                .child(window_button(
+                    "win-close",
+                    WindowControlArea::Close,
+                    frame_text,
+                ))
+        };
 
         let page_area = div()
             .flex()
@@ -212,6 +285,17 @@ impl Render for AppView {
             root = root.font_family(font);
         }
         root.text_size(px(font_size))
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key.as_str() == "f11"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    window.toggle_fullscreen();
+                    cx.notify();
+                }
+            }))
             .flex()
             .size_full()
             .text_color(rgb(p.text))

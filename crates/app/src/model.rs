@@ -22,6 +22,19 @@ pub fn is_dark(p: Palette) -> bool {
 }
 
 pub struct SettingsModel {
+    /// Whether the music card is on the timer page.
+    pub music_visible: bool,
+    /// Whether lyrics are shown with the card.
+    pub music_lyrics: bool,
+    pub lyrics_glow: bool,
+    /// 0 picks the best result; 1.. is that entry of `lyrics::PROVIDERS`.
+    pub lyrics_provider: usize,
+    /// What each provider has for the current song. Empty while unknown.
+    pub lyrics_found: Vec<&'static str>,
+    /// Music card corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    pub music_corner: usize,
+    /// Music card size: 0 small, 1 medium, 2 large.
+    pub music_size: usize,
     pub settings: Settings,
     path: Option<PathBuf>,
     /// Set by the root view from the OS appearance.
@@ -47,7 +60,26 @@ impl SettingsModel {
             }
             None => Settings::default(),
         };
+        // Kept in its own small file, next to the settings file.
+        let saved = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p.with_file_name("music_card.txt")).ok())
+            .unwrap_or_default();
+        let mut numbers = saved.split_whitespace().map(|n| n.parse::<usize>().ok());
+        let music_corner = numbers.next().flatten().filter(|&n| n < 4).unwrap_or(3);
+        let music_size = numbers.next().flatten().filter(|&n| n < 3).unwrap_or(1);
+        let music_visible = numbers.next().flatten() != Some(0);
+        let music_lyrics = numbers.next().flatten() != Some(0);
+        let lyrics_glow = numbers.next().flatten() != Some(0);
+        let lyrics_provider = numbers.next().flatten().filter(|&n| n <= 4).unwrap_or(0);
         Self {
+            lyrics_glow,
+            lyrics_provider,
+            lyrics_found: Vec::new(),
+            music_lyrics,
+            music_visible,
+            music_corner,
+            music_size,
             settings,
             path,
             system_dark: true,
@@ -89,6 +121,55 @@ impl SettingsModel {
             }
         }
         cx.notify();
+    }
+
+    pub fn set_music_card(&mut self, corner: usize, size: usize, cx: &mut Context<Self>) {
+        self.music_corner = corner;
+        self.music_size = size;
+        self.save_music_card();
+        cx.notify();
+    }
+
+    pub fn toggle_music_card(&mut self, cx: &mut Context<Self>) {
+        self.music_visible = !self.music_visible;
+        self.save_music_card();
+        cx.notify();
+    }
+
+    pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.music_lyrics = !self.music_lyrics;
+        self.save_music_card();
+        cx.notify();
+    }
+
+    pub fn toggle_glow(&mut self, cx: &mut Context<Self>) {
+        self.lyrics_glow = !self.lyrics_glow;
+        self.save_music_card();
+        cx.notify();
+    }
+
+    pub fn set_lyrics_provider(&mut self, provider: usize, cx: &mut Context<Self>) {
+        self.lyrics_provider = provider;
+        self.save_music_card();
+        cx.notify();
+    }
+
+    fn save_music_card(&self) {
+        if let Some(path) = &self.path {
+            let file = path.with_file_name("music_card.txt");
+            let text = format!(
+                "{} {} {} {} {} {}",
+                self.music_corner,
+                self.music_size,
+                u8::from(self.music_visible),
+                u8::from(self.music_lyrics),
+                u8::from(self.lyrics_glow),
+                self.lyrics_provider
+            );
+            if let Err(e) = std::fs::write(file, text) {
+                eprintln!("could not save music card: {e}");
+            }
+        }
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
