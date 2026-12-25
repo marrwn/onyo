@@ -13,7 +13,6 @@ use studyroom_core::{
 };
 
 use crate::model::{is_dark, SettingsModel};
-use crate::ui::icon;
 use crate::wallpaper;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,8 +230,8 @@ impl SettingsPage {
             .child(
                 column()
                     .items_center()
-                    .child(icon("logo", 96., rgb(p.accent)))
-                    .child(div().text_size(px(24.)).child("flo"))
+                    .child(img("studyroom/logo.png").size(px(96.)))
+                    .child(div().text_size(px(24.)).child("Onyo"))
                     .child(
                         div()
                             .text_color(rgb(p.muted_text))

@@ -29,6 +29,9 @@ rodio = "0.20"
 rusqlite = { version = "0.32", features = ["bundled"] }
 study-network = { path = "../network" }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Foundation",

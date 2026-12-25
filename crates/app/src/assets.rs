@@ -39,6 +39,11 @@ fn shapes(name: &str) -> Option<&'static str> {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "studyroom/logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/logo/logo.png"
+            ))));
+        }
         let ours = path
             .strip_prefix("studyroom/")
             .and_then(|p| p.strip_suffix(".svg"))

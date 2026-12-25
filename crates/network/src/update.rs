@@ -8,11 +8,11 @@ use crate::is_newer;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-pub const REPO: &str = "marrwn/study"; // TODO
-pub const WEBSITE: &str = "https://example.com"; // TODO
+pub const REPO: &str = "marrwn/onyo"; // TODO
+pub const WEBSITE: &str = "https://onyo.github.io"; // TODO
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const INSTALLER: &str = "flo-setup.exe";
+const INSTALLER: &str = "onyo-setup.exe";
 const SUMS: &str = "SHA256SUMS.txt";
 
 #[derive(Clone)]
@@ -24,7 +24,7 @@ pub struct Release {
 
 fn get(url: &str) -> Result<ureq::Response, ureq::Error> {
     ureq::get(url)
-        .set("User-Agent", "flo-updater")
+        .set("User-Agent", "onyo-updater")
         .timeout(Duration::from_secs(300))
         .call()
 }
@@ -79,7 +79,7 @@ pub fn download_and_launch(release: &Release) -> Result<()> {
     if !actual.eq_ignore_ascii_case(expected) {
         bail!("checksum mismatch");
     }
-    let path = std::env::temp_dir().join(format!("flo-setup-{}.exe", release.version));
+    let path = std::env::temp_dir().join(format!("onyo-setup-{}.exe", release.version));
     std::fs::write(&path, bytes)?;
     std::process::Command::new(path)
         .args(["/SILENT", "/NORESTART"])
