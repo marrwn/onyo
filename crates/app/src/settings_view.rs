@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 use study_network::{self as update, Release, REPO, VERSION, WEBSITE};
 use studyroom_core::{
@@ -17,7 +19,6 @@ use crate::wallpaper;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
-    Appearance,
     Timer,
     Changelog,
     About,
@@ -28,7 +29,7 @@ pub enum Section {
 enum Tab {
     Timer,
     Clock,
-    Themes,
+    Background,
 }
 
 enum UpdateState {
@@ -45,11 +46,11 @@ pub struct SettingsPage {
     pub section: Section,
     /// `Some` when this view is the Timer page panel, not the full page.
     drawer: Option<Tab>,
-    /// One per minutes box: focus, short, long, daily goal.
-    minute_focus: [FocusHandle; 4],
-    /// The box being typed in, and what has been typed.
-    typing: Option<(usize, String)>,
     name_focus: FocusHandle,
+    /// Number fields: focus, short break, long break, sessions.
+    number_focus: [FocusHandle; 4],
+    /// (field, typed text) not yet saved.
+    draft: Option<(usize, String)>,
     /// Which color of the custom theme the picker edits.
     role: ColorRole,
     /// Destructive actions need a second click.
@@ -81,9 +82,9 @@ impl SettingsPage {
             settings,
             section: Section::General,
             drawer: None,
-            minute_focus: std::array::from_fn(|_| cx.focus_handle()),
-            typing: None,
             name_focus: cx.focus_handle(),
+            number_focus: std::array::from_fn(|_| cx.focus_handle()),
+            draft: None,
             role: ColorRole::Accent,
             confirm_reset: false,
             confirm_delete: false,
@@ -97,7 +98,7 @@ impl SettingsPage {
         for (i, (label, t)) in [
             ("Timer", Tab::Timer),
             ("Clock", Tab::Clock),
-            ("Themes", Tab::Themes),
+            ("Background", Tab::Background),
         ]
         .into_iter()
         .enumerate()
@@ -114,9 +115,9 @@ impl SettingsPage {
         let body = match tab {
             Tab::Timer => self.timer(cx, p, s),
             Tab::Clock => self.clock_section(cx, p, s),
-            Tab::Themes => column()
+            Tab::Background => column()
                 .gap_6()
-                .child(self.appearance(cx, p, s))
+                .child(self.look(cx, p, s))
                 .child(self.background(cx, p, s)),
         };
         column().size_full().p_4().child(tabs).child(
@@ -375,15 +376,37 @@ impl SettingsPage {
                     cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.mode = mode)),
                 ));
         }
-        let mut fonts = div().flex().flex_wrap().gap_1();
-        for (i, (label, font)) in [("Default", ""), ("Mono", "Consolas"), ("Serif", "Georgia")]
-            .into_iter()
-            .enumerate()
-        {
-            fonts = fonts.child(chip(("font", i), label, s.ui.font == font, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.ui.font = font.to_string())),
-            ));
-        }
+        let current_font = s.ui.font.clone();
+        let font_label = if current_font.is_empty() {
+            "System Default".to_string()
+        } else {
+            current_font.clone()
+        };
+        let extra_fonts = load_fonts(cx);
+        let settings_entity = self.settings.clone();
+        let fonts = Button::new("app-font-menu")
+            .label(font_label)
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices: Vec<(String, String)> = [
+                    ("System Default".to_string(), String::new()),
+                    ("Mono (Consolas)".to_string(), "Consolas".to_string()),
+                    ("Serif (Georgia)".to_string(), "Georgia".to_string()),
+                ]
+                .into_iter()
+                .chain(extra_fonts.iter().map(|f| (f.clone(), f.clone())))
+                .collect();
+                for (label, value) in choices {
+                    let settings = settings_entity.clone();
+                    let checked = current_font == value;
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let font = value.clone();
+                            settings.update(cx, |m, cx| m.edit(cx, move |s| s.ui.font = font));
+                        },
+                    ));
+                }
+                menu
+            });
         let adaptive = switch("wallpaper-colors", s.ui.wallpaper_colors, p).on_click(cx.listener(
             |this, _, _, cx| this.edit(cx, |s| s.ui.wallpaper_colors = !s.ui.wallpaper_colors),
         ));
@@ -685,93 +708,196 @@ impl SettingsPage {
             .child(plus)
     }
 
-    /// A box you type minutes into. Each valid number applies at once.
-    fn minutes_input(
+    /// Saves what was typed. Empty text keeps the old value.
+    fn commit(&mut self, cx: &mut Context<Self>, field: fn(&mut Settings) -> &mut u32) {
+        if let Some((_, text)) = self.draft.take() {
+            if let Ok(value) = text.parse() {
+                self.edit(cx, |s| *field(s) = value);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A box to type a number in. Enter or clicking elsewhere saves it.
+    fn number_input(
         &self,
         cx: &mut Context<Self>,
         p: Palette,
         index: usize,
         value: u32,
         field: fn(&mut Settings) -> &mut u32,
-    ) -> Stateful<Div> {
-        let focus = self.minute_focus[index].clone();
-        let typed = match &self.typing {
-            Some((i, text)) if *i == index => Some(text.clone()),
-            _ => None,
+    ) -> Div {
+        let text = match &self.draft {
+            Some((i, text)) if *i == index => text.clone(),
+            _ => value.to_string(),
         };
-        let active = typed.is_some();
-        let shown = match typed {
-            Some(text) => format!("{text}|"),
-            None => value.to_string(),
-        };
-        div()
-            .id(("minutes", index))
-            .track_focus(&focus)
+        let input = div()
+            .id(("number", index))
+            .track_focus(&self.number_focus[index])
             .flex()
             .justify_center()
-            .w(px(84.))
+            .w(px(72.))
             .py_1()
             .rounded_lg()
             .border_1()
-            .border_color(if active {
-                rgb(p.text)
-            } else {
-                rgb(p.panel_border)
-            })
+            .border_color(rgba(0x80808055))
+            .bg(rgba(0x80808018))
             .cursor_text()
-            .child(shown)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.typing = Some((index, String::new()));
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let Some((_, text)) = &mut this.typing else {
+            .focus(|style| style.border_color(rgb(p.accent)))
+            .child(text)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.control || key.modifiers.platform {
                     return;
-                };
-                match event.keystroke.key.as_str() {
-                    "enter" | "escape" => {
-                        this.typing = None;
-                        window.blur(cx);
-                        cx.notify();
-                        return;
-                    }
+                }
+                cx.stop_propagation();
+                // Typing replaces the old number; backspace edits it.
+                let typed = this
+                    .draft
+                    .as_ref()
+                    .filter(|d| d.0 == index)
+                    .map(|d| d.1.clone());
+                match key.key.as_str() {
+                    "enter" => this.commit(cx, field),
+                    "escape" => this.draft = None,
                     "backspace" => {
+                        let mut text = typed.unwrap_or_else(|| value.to_string());
                         text.pop();
+                        this.draft = Some((index, text));
                     }
-                    key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
-                        if text.len() < 3 {
-                            text.push_str(key);
+                    _ => {
+                        let Some(c) = key.key_char.as_ref().and_then(|t| t.chars().next()) else {
+                            return;
+                        };
+                        let mut text = typed.unwrap_or_default();
+                        if c.is_ascii_digit() && text.len() < 3 {
+                            text.push(c);
+                            this.draft = Some((index, text));
                         }
                     }
-                    _ => return,
-                }
-                if let Ok(minutes @ 1..) = text.parse::<u32>() {
-                    this.edit(cx, |s| *field(s) = minutes);
                 }
                 cx.notify();
             }))
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.draft.as_ref().is_some_and(|d| d.0 == index) {
+                    this.commit(cx, field);
+                }
+            }));
+        div().child(input)
+    }
+
+    fn music_options(&self, cx: &mut Context<Self>, p: Palette) -> Div {
+        let (corner, size) = {
+            let model = self.settings.read(cx);
+            (model.music_corner, model.music_size)
+        };
+        const CORNERS: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
+        let model = self.settings.clone();
+        let corners = Button::new("music-corner")
+            .label(CORNERS[corner])
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                CORNERS
+                    .into_iter()
+                    .enumerate()
+                    .fold(menu, |menu, (i, label)| {
+                        let model = model.clone();
+                        menu.item(PopupMenuItem::new(label).checked(corner == i).on_click(
+                            move |_, _, cx| {
+                                model.update(cx, |m, cx| m.set_music_card(i, m.music_size, cx));
+                            },
+                        ))
+                    })
+            });
+        let visible = self.settings.read(cx).music_visible;
+        let show = switch("music-visible", visible, p).on_click(cx.listener(|this, _, _, cx| {
+            this.settings.update(cx, |m, cx| m.toggle_music_card(cx));
+        }));
+        let mut sizes = div().flex().gap_1();
+        for (i, label) in ["Small", "Medium", "Large"].into_iter().enumerate() {
+            sizes = sizes.child(chip(("music-size", i), label, size == i, p).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.settings
+                        .update(cx, |m, cx| m.set_music_card(m.music_corner, i, cx));
+                }),
+            ));
+        }
+        let lyrics_on = self.settings.read(cx).music_lyrics;
+        let lyrics =
+            switch("music-lyrics", lyrics_on, p).on_click(cx.listener(|this, _, _, cx| {
+                this.settings.update(cx, |m, cx| m.toggle_lyrics(cx));
+            }));
+        let model = self.settings.read(cx);
+        let (chosen, glow_on) = (model.lyrics_provider, model.lyrics_glow);
+        let found = model.lyrics_found.clone();
+        let glow = switch("lyrics-glow", glow_on, p).on_click(cx.listener(|this, _, _, cx| {
+            this.settings.update(cx, |m, cx| m.toggle_glow(cx));
+        }));
+        let mut providers = div().flex().flex_col().gap_1().p_2();
+        let names = std::iter::once("Auto").chain(crate::lyrics::PROVIDERS);
+        for (i, name) in names.enumerate() {
+            // What this provider has for the song that is playing.
+            let badge = i.checked_sub(1).and_then(|n| found.get(n)).map(|&kind| {
+                div()
+                    .px_3()
+                    .rounded_full()
+                    .bg(rgba(0x80808040))
+                    .text_size(px(12.))
+                    .child(kind)
+            });
+            providers = providers.child(
+                div()
+                    .id(("provider", i))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(rgba(if chosen == i { 0x80808030 } else { 0x00000000 }))
+                    .hover(|s| s.bg(rgba(0x80808040)))
+                    .child(name)
+                    .children(badge)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings
+                            .update(cx, |m, cx| m.set_lyrics_provider(i, cx));
+                    })),
+            );
+        }
+        group(
+            "Music card",
+            vec![
+                row(p, "Show", "On the timer page.", show),
+                row(p, "Lyrics", "Looked up online.", lyrics),
+                row(p, "Lyrics glow", "A soft light around sung words.", glow),
+                titled("Lyrics provider", providers),
+                row(p, "Position", "Corner of the timer panel.", corners),
+                row(p, "Size", "How big the card is.", sizes),
+            ],
+        )
     }
 
     fn timer(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
         let t = &s.timer;
-        let focus = self.minutes_input(cx, p, 0, t.focus_minutes, |s| &mut s.timer.focus_minutes);
-        let short = self.minutes_input(cx, p, 1, t.short_break_minutes, |s| {
+        let focus = self.number_input(cx, p, 0, t.focus_minutes, |s| &mut s.timer.focus_minutes);
+        let short = self.number_input(cx, p, 1, t.short_break_minutes, |s| {
             &mut s.timer.short_break_minutes
         });
-        let long = self.minutes_input(cx, p, 2, t.long_break_minutes, |s| {
+        let long = self.number_input(cx, p, 2, t.long_break_minutes, |s| {
             &mut s.timer.long_break_minutes
         });
-        let cycle = self.stepper(cx, p, "cycle", t.sessions_per_cycle, 1, |s| {
+        let cycle = self.number_input(cx, p, 3, t.sessions_per_cycle, |s| {
             &mut s.timer.sessions_per_cycle
         });
-        let length = |title: &'static str, control: Stateful<Div>| {
+        let length = |title: &'static str, control: Div| {
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_2()
                 .p_2()
-                .w(px(116.))
+                .w(px(100.))
                 .rounded_lg()
                 .bg(rgba(0x80808020))
                 .child(div().text_size(px(12.)).child(title))
@@ -798,7 +924,7 @@ impl SettingsPage {
         let sound = switch("chime", t.chime, p).on_click(cx.listener(|this, _, _, cx| {
             this.edit(cx, |s| s.timer.chime = !s.timer.chime);
         }));
-        let goal = self.minutes_input(cx, p, 3, t.daily_goal_minutes, |s| {
+        let goal = self.stepper(cx, p, "goal", t.daily_goal_minutes, 15, |s| {
             &mut s.timer.daily_goal_minutes
         });
         let behavior = group(
@@ -828,6 +954,7 @@ impl SettingsPage {
             .gap_6()
             .child(lengths)
             .child(behavior)
+            .child(self.music_options(cx, p))
             // The panel has its own Clock tab.
             .children(self.drawer.is_none().then(|| self.clock_section(cx, p, s)))
             .child(shortcuts)
@@ -1066,13 +1193,7 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Clicking away ends the typing.
-        if let Some((i, _)) = &self.typing {
-            if !self.minute_focus[*i].is_focused(window) {
-                self.typing = None;
-            }
-        }
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (p, s) = {
             let model = self.settings.read(cx);
             (model.palette(), model.settings.clone())
@@ -1084,20 +1205,6 @@ impl Render for SettingsPage {
 
         let (title, body) = match self.section {
             Section::General => ("General", self.general(cx, p, &s)),
-            Section::Appearance => (
-                "Appearance",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(self.look(cx, p, &s))
-                    .child(group(
-                        "Themes",
-                        vec![div().p_5().child(self.appearance(cx, p, &s))],
-                    ))
-                    .child(self.background(cx, p, &s))
-                    .child(self.reset(cx, p)),
-            ),
             Section::Timer => ("Timer", self.timer(cx, p, &s)),
             Section::Changelog => ("Changelog", self.changelog(p)),
             Section::About => ("About", self.about(cx, p)),
@@ -1127,18 +1234,32 @@ impl Render for SettingsPage {
     }
 }
 
-/// Loads every .ttf and .otf in the fonts folder, once, and returns the new
-/// family names. Looks beside the exe (installed) and in assets/fonts (dev).
+/// Embedded font files from assets/fonts so they are always available.
+const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!("../../../assets/fonts/MochiyPopOne-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Monoton-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/PixelifySans[wght].ttf"),
+    include_bytes!("../../../assets/fonts/ReggaeOne-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/RockSalt-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/RuslanDisplay-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/SedgwickAveDisplay-Regular.ttf"),
+];
+
+/// Loads the bundled fonts (plus any extra .ttf/.otf in the fonts folder),
+/// once, and returns the new family names.
 fn load_fonts(cx: &App) -> &'static [String] {
     static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
+        let mut files: Vec<std::borrow::Cow<'static, [u8]>> = BUNDLED_FONTS
+            .iter()
+            .map(|bytes| std::borrow::Cow::Borrowed(*bytes))
+            .collect();
         let beside_exe = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("fonts")));
         let dirs = beside_exe
             .into_iter()
             .chain([PathBuf::from("assets/fonts")]);
-        let mut files = Vec::new();
         for dir in dirs {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -1148,9 +1269,6 @@ fn load_fonts(cx: &App) -> &'static [String] {
                 if let (true, Ok(bytes)) = (is_font, std::fs::read(&path)) {
                     files.push(std::borrow::Cow::Owned(bytes));
                 }
-            }
-            if !files.is_empty() {
-                break;
             }
         }
         let before = cx.text_system().all_font_names();

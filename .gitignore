@@ -1,2 +1,9 @@
 /target
 /New folder
+
+
+# cloudflare workers
+server/.wrangler/
+server/node_modules/
+server/.dev.vars*
+server/.env*

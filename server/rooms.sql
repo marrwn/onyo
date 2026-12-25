@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS rooms (
+  code TEXT PRIMARY KEY,
+  host_id TEXT NOT NULL,
+  timer TEXT NOT NULL DEFAULT 'null',
+  timer_at INTEGER NOT NULL DEFAULT 0,
+  host_seen INTEGER NOT NULL,
+  wallpaper BLOB,
+  wallpaper_v INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS members (
+  user_id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS join_tries (
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
