@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.3.0
+
 ## [0.2.5](https://github.com/marrwn/onyo/compare/v0.2.4...v0.2.5) - 2026-12-25
 
 ### Added
@@ -7,11 +9,7 @@
 - feat!(app): add Discord Rich Presence integration
 - *(rooms)* migrate room synchronization to WebSockets and Durable
 - *(app)* embed application icon for windows targets
-- *(stats)* add new statistics views and metrics
-- *(app)* add F11 fullscreen toggle and font selection dropdown
-- *(app)* add music lyrics support
-- *(app)* add changelog and about settings tabs with auto-updates
-- *(timer)* add audio chimes, auto-start, and daily goals
+
 
 ### Other
 
