@@ -196,6 +196,20 @@ impl TimerView {
         }
     }
 
+    /// Phase name, whether it is running and the time left, for Discord.
+    pub fn presence(&self) -> (&'static str, bool, Duration) {
+        let guest = self.guest();
+        let phase = guest.map_or_else(|| self.timer.phase(), |g| g.phase);
+        let running = guest.map_or_else(|| self.timer.is_running(), |g| g.running);
+        let left = guest.map_or_else(|| self.timer.remaining(self.now()), |g| g.left());
+        let name = match phase {
+            Phase::Focus => "Focus",
+            Phase::ShortBreak => "Short break",
+            Phase::LongBreak => "Long break",
+        };
+        (name, running, left)
+    }
+
     pub fn settings_panel(&self) -> Entity<SettingsPage> {
         self.drawer.clone()
     }

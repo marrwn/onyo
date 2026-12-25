@@ -12,6 +12,7 @@ use studyroom_core::{
     ClockSize, ClockStyle, ColorRole, Mode, Palette, Settings, ThemePreset,
 };
 
+use crate::discord::DiscordPage;
 use crate::model::{is_dark, SettingsModel};
 use crate::wallpaper;
 
@@ -19,6 +20,7 @@ use crate::wallpaper;
 pub enum Section {
     General,
     Timer,
+    Discord,
     Changelog,
     About,
 }
@@ -43,6 +45,8 @@ enum UpdateState {
 pub struct SettingsPage {
     settings: Entity<SettingsModel>,
     pub section: Section,
+    /// The Discord tab; only the full page gets one.
+    pub discord: Option<Entity<DiscordPage>>,
     /// `Some` when this view is the Timer page panel, not the full page.
     drawer: Option<Tab>,
     name_focus: FocusHandle,
@@ -80,6 +84,7 @@ impl SettingsPage {
         Self {
             settings,
             section: Section::General,
+            discord: None,
             drawer: None,
             name_focus: cx.focus_handle(),
             number_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1202,9 +1207,17 @@ impl Render for SettingsPage {
             return self.drawer_body(tab, cx, p, &s).into_any_element();
         }
 
+        // The Discord tab draws its own panel.
+        if self.section == Section::Discord {
+            if let Some(discord) = &self.discord {
+                return discord.clone().into_any_element();
+            }
+        }
+
         let (title, body) = match self.section {
             Section::General => ("General", self.general(cx, p, &s)),
             Section::Timer => ("Timer", self.timer(cx, p, &s)),
+            Section::Discord => ("Discord", div()),
             Section::Changelog => ("Changelog", self.changelog(p)),
             Section::About => ("About", self.about(cx, p)),
         };

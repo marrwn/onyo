@@ -4,6 +4,7 @@
 mod app;
 mod assets;
 mod chime;
+mod discord;
 mod friends;
 mod history;
 mod lyrics;
