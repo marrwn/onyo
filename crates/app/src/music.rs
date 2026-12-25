@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use windows::Media::Control::{
@@ -24,6 +24,10 @@ pub struct NowPlaying {
     pub artist: String,
     pub playing: bool,
     pub artwork_path: Option<PathBuf>,
+    pub duration_ms: u64,
+    /// Position in the track when it was read, at `read_at`.
+    pub position_ms: u64,
+    pub read_at: Instant,
 }
 
 /// Readable name for the Windows app id of the player.
@@ -92,6 +96,18 @@ impl Player {
 
     pub fn is_playing(&self) -> bool {
         self.current.as_ref().is_some_and(|c| c.playing)
+    }
+
+    /// Where the track is right now, counting on from the last reading.
+    pub fn position_ms(&self) -> u64 {
+        self.current.as_ref().map_or(0, |c| {
+            let since = if c.playing {
+                c.read_at.elapsed().as_millis() as u64
+            } else {
+                0
+            };
+            c.position_ms + since
+        })
     }
 
     pub fn title(&self) -> String {
@@ -287,7 +303,30 @@ fn poll_smtc(previous: Option<&NowPlaying>, reads: &mut u8) -> Option<NowPlaying
         _ => save_thumbnail(&props, &track_key, old_art),
     };
 
+    // Players report the position only now and then, so add the time since
+    // their last report. Windows counts 100 ns ticks from the year 1601.
+    let (mut position_ms, mut duration_ms) = (0, 0);
+    if let Ok(timeline) = session.GetTimelineProperties() {
+        let ms = |ticks: i64| ticks.max(0) as u64 / 10_000;
+        duration_ms = timeline.EndTime().map_or(0, |t| ms(t.Duration));
+        position_ms = timeline.Position().map_or(0, |t| ms(t.Duration));
+        if playing {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000);
+            let age = timeline
+                .LastUpdatedTime()
+                .map_or(0, |t| ms(now - t.UniversalTime));
+            if age < duration_ms {
+                position_ms = (position_ms + age).min(duration_ms);
+            }
+        }
+    }
+
     Some(NowPlaying {
+        duration_ms,
+        position_ms,
+        read_at: Instant::now(),
         app,
         title,
         artist,

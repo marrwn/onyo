@@ -197,6 +197,10 @@ pub struct UiSettings {
     /// Empty means the system default font.
     pub font: String,
     pub font_size: u32,
+    /// Font file family for the clock. Empty means use the clock font preset.
+    pub clock_family: String,
+    /// Thin progress bar under the clock.
+    pub show_progress: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -219,6 +223,8 @@ impl Default for UiSettings {
             avatar: None,
             font: String::new(),
             font_size: 15,
+            clock_family: String::new(),
+            show_progress: false,
         }
     }
 }

@@ -10,9 +10,11 @@ use studyroom_core::{
 };
 
 use crate::chime;
-use crate::history::{day_number, History};
+use crate::history::History;
+use crate::lyrics::{self, Lyrics};
 use crate::model::SettingsModel;
 use crate::music::{app_name, Player};
+use crate::settings_view::SettingsPage;
 use crate::ui::{icon, round_button};
 use crate::wallpaper;
 
@@ -25,10 +27,18 @@ pub struct TimerView {
     /// (about once per second) instead of on every tick. Keeps idle CPU low.
     shown: String,
     player: Player,
+    /// (title, artist) the lyrics belong to.
+    lyrics_key: Option<(String, String)>,
+    /// `None` while loading.
+    lyrics: Option<Vec<Lyrics>>,
+    /// A heavily blurred wallpaper, for the frosted music card.
+    frost: Option<PathBuf>,
+    /// Highlighted (line, word).
+    sung: Option<(usize, usize)>,
+    /// Timer settings, shown in the sidebar by the root view.
+    drawer: Entity<SettingsPage>,
     /// For keyboard shortcuts.
     focus: FocusHandle,
-    /// (day, seconds focused that day), for the daily goal.
-    today: (i64, u64),
     /// Processed wallpaper file currently on screen.
     wallpaper: Option<PathBuf>,
     /// (source image, blur) we last asked for.
@@ -46,12 +56,12 @@ impl TimerView {
         })
         .detach();
 
-        // Background loop: poll 5x per second, repaint only when needed.
+        // Background loop: poll 10x per second, repaint only when needed.
         // It keeps running while another page is showing, so the timer
         // never pauses just because you opened Settings.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(200))
+                .timer(Duration::from_millis(100))
                 .await;
             if this.update(cx, |view, cx| view.tick(cx)).is_err() {
                 break; // the view was dropped (window closed)
@@ -61,14 +71,20 @@ impl TimerView {
 
         let config = settings.read(cx).settings.timer.to_config();
 
+        let drawer = cx.new(|cx| SettingsPage::drawer(settings.clone(), cx));
+
         let mut view = Self {
+            drawer,
             settings,
             timer: Timer::new(config),
             epoch: Instant::now(),
             shown: String::new(),
             player: Player::new(),
+            lyrics_key: None,
+            lyrics: None,
+            frost: None,
+            sung: None,
             focus: cx.focus_handle(),
-            today: load_today(),
             wallpaper: None,
             wallpaper_key: None,
         };
@@ -91,13 +107,16 @@ impl TimerView {
         self.wallpaper_key = key.clone();
         let Some((source, blur)) = key.clone() else {
             self.wallpaper = None;
+            self.frost = None;
             return;
         };
 
         let job = cx.background_executor().spawn(async move {
+            // Made first, so the chosen blur wins if both share a file.
+            let frost = wallpaper::prepare(source.as_ref(), 40).ok();
             wallpaper::prepare(source.as_ref(), blur).map(|path| {
                 let color = wallpaper::dominant(&path);
-                (path, color)
+                (path, color, frost)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -108,7 +127,8 @@ impl TimerView {
                     return;
                 }
                 match result {
-                    Ok((path, color)) => {
+                    Ok((path, color, frost)) => {
+                        view.frost = frost;
                         view.wallpaper = Some(path);
                         view.settings.update(cx, |model, cx| {
                             model.wallpaper_color = color;
@@ -127,6 +147,24 @@ impl TimerView {
         .detach();
     }
 
+    pub fn settings_panel(&self) -> Entity<SettingsPage> {
+        self.drawer.clone()
+    }
+
+    /// Jump to a phase from the tabs. It arrives paused at full length.
+    fn select_phase(&mut self, target: Phase) {
+        let now = self.now();
+        // A long break can be a few skips away.
+        for _ in 0..32 {
+            if self.timer.phase() == target {
+                break;
+            }
+            let end = self.timer.skip(now);
+            self.on_phase_end(end);
+        }
+        self.timer.reset();
+    }
+
     fn now(&self) -> Duration {
         self.epoch.elapsed()
     }
@@ -135,6 +173,7 @@ impl TimerView {
         if self.player.tick() {
             cx.notify();
         }
+        self.update_lyrics(cx);
         let now = self.now();
         if let Some(end) = self.timer.update(now) {
             self.on_phase_end(end);
@@ -156,14 +195,16 @@ impl TimerView {
     }
 
     fn music_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let white = rgb(0xffffff);
+        let text = rgb(p.text);
+        let size = self.settings.read(cx).music_size;
+        let k: f32 = [0.8, 1.0, 1.3][size];
         let button = |id: &'static str, name: &str| {
             div()
                 .id(id)
                 .p_1()
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.7))
-                .child(icon(name, 18., white))
+                .child(icon(name, 18. * k, text))
         };
 
         let cover = if let Some(path) = self
@@ -176,7 +217,7 @@ impl TimerView {
                 .id("music-refresh")
                 .flex()
                 .flex_none()
-                .size(px(56.))
+                .size(px(72. * k))
                 .rounded_lg()
                 .overflow_hidden()
                 .cursor_pointer()
@@ -197,11 +238,11 @@ impl TimerView {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(56.))
+                .size(px(72. * k))
                 .rounded_lg()
                 .bg(rgb(p.accent))
                 .cursor_pointer()
-                .child(icon("music", 24., rgb(p.on_accent())))
+                .child(icon("music", 30. * k, rgb(p.on_accent())))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.player.refresh();
                     cx.notify();
@@ -244,38 +285,29 @@ impl TimerView {
             .as_ref()
             .map_or_else(|| "System Media".to_string(), |c| app_name(&c.app));
 
-        // Frosted look: soft tint, thin light edge, shadow.
         div()
-            .absolute()
-            .right_4()
-            .bottom_4()
             .flex()
             .items_center()
             .gap_3()
-            .p_3()
-            .rounded_xl()
-            .border_1()
-            .border_color(rgba(0xffffff40))
-            .bg(rgba(0x3a3a3a66))
-            .shadow_lg()
+            .p(px(12. * k))
             .child(cover)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .text_color(white)
+                    .text_color(text)
                     .child(
                         div()
-                            .w(px(170.))
-                            .text_size(px(14.))
+                            .w(px(174. * k))
+                            .text_size(px(14. * k))
                             .truncate()
                             .child(self.player.title()),
                     )
                     .child(
                         div()
-                            .w(px(170.))
-                            .text_size(px(11.))
+                            .w(px(174. * k))
+                            .text_size(px(11. * k))
                             .opacity(0.75)
                             .truncate()
                             .child(app_label),
@@ -284,30 +316,320 @@ impl TimerView {
             )
     }
 
+    /// The result to show: the picked provider's, or the best one.
+    fn chosen<'a>(&'a self, cx: &App) -> Option<&'a Lyrics> {
+        let all = self.lyrics.as_ref()?;
+        match self.settings.read(cx).lyrics_provider {
+            // `rev`, so that an earlier provider wins a tie.
+            0 => all.iter().rev().max_by_key(|l| l.rank()),
+            n => all.get(n - 1),
+        }
+    }
+
+    /// Looks up lyrics for a new track and follows the sung word.
+    fn update_lyrics(&mut self, cx: &mut Context<Self>) {
+        let model = self.settings.read(cx);
+        let wanted = model.music_visible && model.music_lyrics;
+        let track = self
+            .player
+            .current
+            .as_ref()
+            .filter(|c| wanted && !c.title.is_empty())
+            .map(|c| (c.title.clone(), c.artist.clone(), c.duration_ms));
+        let key = track.as_ref().map(|t| (t.0.clone(), t.1.clone()));
+
+        if key != self.lyrics_key {
+            self.lyrics_key = key.clone();
+            self.lyrics = None;
+            self.sung = None;
+            self.settings.update(cx, |model, cx| {
+                model.lyrics_found.clear();
+                cx.notify();
+            });
+            if let Some((title, artist, duration)) = track {
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { lyrics::fetch_all(&title, &artist, duration) });
+                cx.spawn(async move |this, cx| {
+                    let result = job.await;
+                    this.update(cx, |view, cx| {
+                        // The track may have changed while we waited.
+                        if view.lyrics_key == key {
+                            let found: Vec<_> = result.iter().map(Lyrics::kind).collect();
+                            view.lyrics = Some(result);
+                            view.settings.update(cx, |model, cx| {
+                                model.lyrics_found = found;
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            cx.notify();
+        }
+
+        let position = self.player.position_ms();
+        let sung = self.chosen(cx).and_then(|l| l.at(position));
+        if sung != self.sung {
+            self.sung = sung;
+            cx.notify();
+        }
+    }
+
+    /// One card in its corner: the player, joined to the lyrics on the side
+    /// facing the middle of the panel.
+    fn music_stack(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let (corner, size, show_lyrics, glass) = {
+            let model = self.settings.read(cx);
+            (
+                model.music_corner,
+                model.music_size,
+                model.music_lyrics,
+                model.settings.ui.glass,
+            )
+        };
+        let k: f32 = [0.8, 1.0, 1.3][size];
+        // Same fill as the sidebar in app.rs.
+        let alpha = if glass { 0xb0 } else { 0xff };
+        let player = self.music_card(p, cx);
+        let lyrics = (show_lyrics && self.lyrics_key.is_some()).then(|| self.lyrics_box(p, cx));
+        let line = || div().h(px(1.)).mx(px(12. * k)).bg(rgba(0xffffff22));
+        let card = div()
+            .absolute()
+            .flex()
+            .flex_col()
+            .w(px(300. * k))
+            .rounded_xl()
+            .border_1()
+            .border_color(rgba(0xffffff30));
+        // Glass on: a blurred copy of the wallpaper under a thinner tint.
+        let card = match self.frost.as_ref().filter(|_| glass) {
+            Some(path) => card
+                .child(
+                    img(path.clone())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_xl()
+                        .bg(rgba((p.rail_bg << 8) | 0x80)),
+                ),
+            None => card.bg(rgba((p.rail_bg << 8) | alpha)),
+        };
+        let card = if corner % 2 == 0 {
+            card.left_4()
+        } else {
+            card.right_4()
+        };
+        let joined = lyrics.is_some();
+        if corner < 2 {
+            card.top_4()
+                .child(player)
+                .children(joined.then(line))
+                .children(lyrics)
+        } else {
+            card.bottom_4()
+                .children(lyrics)
+                .children(joined.then(line))
+                .child(player)
+        }
+    }
+
+    fn lyrics_box(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let k: f32 = [0.8, 1.0, 1.3][self.settings.read(cx).music_size];
+        // A fixed height, so the card does not jump from line to line.
+        let panel = div()
+            .id("lyrics")
+            .flex()
+            .flex_col()
+            .min_h(px(80. * k))
+            .px(px(16. * k))
+            .py(px(12. * k))
+            .text_color(rgb(p.text));
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(14. * k))
+                .text_color(rgb(p.muted_text))
+                .child(text)
+        };
+
+        let glow = self.settings.read(cx).lyrics_glow;
+        match self.chosen(cx) {
+            None => panel
+                .justify_center()
+                .items_center()
+                .child(note("Looking for lyrics...")),
+            Some(Lyrics::None) => panel
+                .justify_center()
+                .items_center()
+                .child(note("No lyrics found.")),
+            Some(Lyrics::Plain(text)) => panel
+                .h(px(160. * k))
+                .overflow_y_scroll()
+                .gap_1()
+                .text_size(px(15. * k))
+                .children(
+                    text.lines()
+                        .map(|line| div().flex_none().child(line.to_string())),
+                ),
+            Some(Lyrics::Synced(lines, _)) => {
+                let now = self.player.position_ms();
+                let current = self.chosen(cx).and_then(|l| l.at(now));
+                let current = current.map_or(0, |s| s.0);
+                // Only the line being sung.
+                let shown = lines
+                    .get(current)
+                    .map(|line| lyric_line(line, current, now, k, glow, p));
+                // Each new line glides up into place.
+                let column = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .children(shown)
+                    .with_animation(
+                        ("glide", current),
+                        Animation::new(Duration::from_millis(950)).with_easing(ease_in_out),
+                        move |el, t| el.top(px(16. * k * (1. - t))),
+                    );
+                panel.justify_center().overflow_hidden().child(column)
+            }
+        }
+    }
+
     fn on_phase_end(&mut self, end: PhaseEnd) {
         // Ignore breaks and focus phases skipped within the first minute.
         if end.phase == Phase::Focus && end.focused.as_secs() >= 60 {
             if let Some(history) = History::open() {
                 history.add(end.focused.as_secs(), end.completed);
             }
-            self.today = load_today();
         }
     }
 }
 
-fn load_today() -> (i64, u64) {
-    let day = day_number(chrono::Local::now());
-    let seconds = History::open().and_then(|h| h.all().ok()).map_or(0, |all| {
-        all.iter()
-            .filter(|s| s.day == day)
-            .map(|s| s.focused_secs)
-            .sum()
-    });
-    (day, seconds)
+// The letter sweep below follows Mochy Desktop's
+// lyrics_anim.rs and lyrics.rs (GPL-3.0),
+// https://github.com/ryukeicii/Mochy-Desktop
+
+/// How wide the soft edge of the sweep is, in letters.
+const SOFT: f32 = 0.60;
+const UNSUNG_ALPHA: f32 = 0.58;
+
+fn lyric_line(
+    line: &lyrics::Line,
+    current: usize,
+    now: u64,
+    k: f32,
+    glow: bool,
+    p: Palette,
+) -> Div {
+    let size = 21. * k;
+    let right_to_left = line
+        .words
+        .iter()
+        .any(|w| w.text.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}')));
+    let row = div()
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_start()
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(size))
+        .line_height(relative(1.24))
+        .justify_center();
+    let row = if right_to_left {
+        row.flex_row_reverse()
+    } else {
+        row
+    };
+
+    row.children(line.words.iter().map(|word| {
+        let length = word.end.saturating_sub(word.start).max(10) as f32;
+        let progress = (now.saturating_sub(word.start) as f32 / length).clamp(0.0, 1.0);
+        let text = word.text.trim();
+        // Three dots fill one by one through an instrumental break.
+        let text = if text == "♪" { "•••" } else { text };
+        let letters = text.chars().count().max(1) as f32;
+        let head = -SOFT + progress * (letters + 2.0 * SOFT);
+        let shade = |lit: f32| UNSUNG_ALPHA + (1.0 - UNSUNG_ALPHA) * lit;
+
+        let drawn = if right_to_left {
+            // Joined scripts break if split into letters: light whole words.
+            div().opacity(shade(progress)).child(text.to_string())
+        } else {
+            div()
+                .flex()
+                .children(text.chars().enumerate().map(|(n, c)| {
+                    let n = n as f32;
+                    let lit = ((head + SOFT - n) / (2.0 * SOFT)).clamp(0.0, 1.0);
+                    // Letters sit a little low and rise as they are reached.
+                    let rise = ((head - n + 0.5) / 2.5).clamp(0.0, 1.0);
+                    let letter = div()
+                        .relative()
+                        .top(px(0.094 * size * (1.0 - rise)))
+                        .opacity(shade(lit));
+                    // The glow: faint copies of the letter just around it.
+                    let halo = (glow && lit > 0.0).then(|| {
+                        [(1.5, 0.16), (3.0, 0.06)]
+                            .into_iter()
+                            .flat_map(move |(far, strength)| {
+                                [(-far, 0.), (far, 0.), (0., -far), (0., far)].map(|(x, y)| {
+                                    div()
+                                        .absolute()
+                                        .left(px(x * k))
+                                        .top(px(y * k))
+                                        .text_color(rgb(p.accent))
+                                        .opacity(strength * lit)
+                                        .child(c.to_string())
+                                })
+                            })
+                    });
+                    letter
+                        .children(halo.into_iter().flatten())
+                        .child(c.to_string())
+                }))
+        };
+        let space = if word.text.ends_with(' ') { 0.26 } else { 0. };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .mr(px(size * space))
+            .text_color(rgb(p.text))
+            .child(drawn)
+            .children(word.roman.clone().map(|roman| {
+                div()
+                    .px(px(2.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px((size * 0.44).max(11.)))
+                    .opacity(shade(progress))
+                    .child(roman)
+            }))
+    }))
 }
 
 impl Render for TimerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The letter sweep needs every frame, but only while a song plays.
+        let model = self.settings.read(cx);
+        if model.music_visible
+            && model.music_lyrics
+            && self.player.is_playing()
+            && matches!(self.chosen(cx), Some(Lyrics::Synced(..)))
+        {
+            window.request_animation_frame();
+        }
         let (p, dim) = {
             let model = self.settings.read(cx);
             (model.palette(), model.settings.background.dim)
@@ -318,19 +640,10 @@ impl Render for TimerView {
         self.shown = label.clone();
 
         let running = self.timer.is_running();
-        let phase = self.timer.phase().label();
+        let phase = self.timer.phase();
 
         // Main panel: surface color, then (optionally) wallpaper and scrim,
         // then the content. Later children paint on top.
-        let goal = u64::from(self.settings.read(cx).settings.timer.daily_goal_minutes);
-        // A total from an earlier day counts as zero.
-        let done = if self.today.0 == day_number(chrono::Local::now()) {
-            self.today.1 / 60
-        } else {
-            0
-        };
-        let goal_line = format!("Today {done} of {goal} min");
-
         // Shortcuts work once the panel has been clicked.
         let mut panel = div()
             .track_focus(&self.focus)
@@ -388,58 +701,84 @@ impl Render for TimerView {
                 );
         }
 
+        let square = |id: &'static str, name: &str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(56.))
+                .rounded_xl()
+                .bg(rgba(0x00000055))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0x00000088)))
+                .child(icon(name, 22., rgb(0xffffff)))
+        };
         let controls = div()
             .flex()
-            .items_center()
-            .gap_5()
+            .gap_4()
             .child(
-                round_button("reset", "reset", 44., rgba(0x00000000), rgb(0xffffff)).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.timer.reset();
+                square("toggle", if running { "pause" } else { "play" }).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let now = this.now();
+                        this.timer.toggle(now);
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             )
             .child(
-                round_button(
-                    "toggle",
-                    if running { "pause" } else { "play" },
-                    68.,
-                    rgba(0x00000000),
-                    rgb(0xffffff),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let now = this.now();
-                    this.timer.toggle(now);
+                square("reset", "reset").on_click(cx.listener(|this, _, _, cx| {
+                    this.timer.reset();
                     cx.notify();
                 })),
-            )
-            .child(
-                round_button("skip", "skip", 44., rgba(0x00000000), rgb(0xffffff)).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        let now = this.now();
-                        let end = this.timer.skip(now);
-                        this.on_phase_end(end);
-                        cx.notify();
-                    }),
-                ),
             );
 
-        let badge_color = rgb(if running { p.accent } else { p.muted_text });
+        let mut tabs = div().flex().gap_5().text_size(px(15.));
+        for (i, (label, target)) in [
+            ("FOCUS", Phase::Focus),
+            ("SHORT BREAK", Phase::ShortBreak),
+            ("LONG BREAK", Phase::LongBreak),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                div()
+                    .id(("phase", i))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xffffff))
+                    .opacity(if phase == target { 1.0 } else { 0.5 })
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_phase(target);
+                        cx.notify();
+                    })),
+            );
+        }
 
         let clock = self.settings.read(cx).settings.clock.clone();
         let scale = clock.effective_scale();
         let progress = self.timer.progress(now);
 
         let mut digit_text = div().font_weight(FontWeight::BOLD).child(label);
-        if let Some(family) = clock.font.family() {
+        let custom = self.settings.read(cx).settings.ui.clock_family.clone();
+        if !custom.is_empty() {
+            digit_text = digit_text.font_family(custom.clone());
+        } else if let Some(family) = clock.font.family() {
             digit_text = digit_text.font_family(family);
         }
 
         let digits = match clock.style {
-            ClockStyle::TabularDigital => digit_text.mt(px(-24.)).text_size(px(140. * scale)),
+            ClockStyle::TabularDigital => {
+                digit_text.mt(px(-56. * scale)).text_size(px(140. * scale))
+            }
             ClockStyle::DotMatrix => digit_text
-                .font_family("Consolas")
+                .font_family(if custom.is_empty() {
+                    "Consolas".to_string()
+                } else {
+                    custom.clone()
+                })
                 .px_8()
                 .py_3()
                 .rounded_2xl()
@@ -495,30 +834,28 @@ impl Render for TimerView {
             .gap_4()
             .ml(px(clock.placement.offset_x as f32))
             .mt(px(clock.placement.offset_y as f32))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_1()
-                    .rounded_full()
-                    .bg(rgba(0x00000055))
-                    .child(div().size(px(8.)).rounded_full().bg(badge_color))
-                    .child(div().text_size(px(13.)).child(phase)),
-            )
+            .child(tabs)
             .child(digits)
-            .child(controls)
-            .child(
-                div()
-                    .px_4()
-                    .py_1()
-                    .rounded_full()
-                    .bg(rgba(0x00000055))
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(13.))
-                    .child(goal_line),
-            );
+            // The analog style already draws its own bar.
+            .children(
+                (self.settings.read(cx).settings.ui.show_progress
+                    && clock.style != ClockStyle::AnalogCompact)
+                    .then(|| {
+                        div()
+                            .w(px(260.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgba(0xffffff28))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress.clamp(0.0, 1.0)))
+                                    .rounded_full()
+                                    .bg(rgb(p.accent)),
+                            )
+                    }),
+            )
+            .child(controls);
 
         panel = match clock.placement.anchor {
             ClockAnchor::TopCenter => panel.justify_start().items_center().pt_10(),
@@ -528,9 +865,16 @@ impl Render for TimerView {
             ClockAnchor::FreeDock => panel.justify_center().items_center(),
         };
 
-        panel
+        panel = panel
             .child(timer_group)
-            // Bottom-right: music card.
-            .child(self.music_card(p, cx))
+            // The music card, in its chosen corner.
+            .children(
+                self.settings
+                    .read(cx)
+                    .music_visible
+                    .then(|| self.music_stack(p, cx)),
+            );
+
+        panel
     }
 }
