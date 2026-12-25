@@ -22,7 +22,7 @@ pub(crate) const SERVER: &str = "https://studyroom-server.securityres.workers.de
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Person {
-    id: String,
+    pub(crate) id: String,
     pub(crate) name: String,
     #[serde(default)]
     state: String,
@@ -186,6 +186,8 @@ pub struct FriendsPage {
     /// Id of the friend whose profile is open.
     open: Option<String>,
     confirm_remove: bool,
+    /// The last status sent, and when.
+    reported: Option<(&'static str, Instant)>,
 }
 
 impl FriendsPage {
@@ -195,14 +197,13 @@ impl FriendsPage {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        // Heartbeat while the app is open, so friends see the live status.
+        // The check every few seconds is local. The server hears from us only
+        // when the status changes, or every 10 minutes to stay "online".
         cx.spawn(async move |this, cx| loop {
-            if this.update(cx, |page, cx| page.sync(cx)).is_err() {
+            if this.update(cx, |page, cx| page.report(cx)).is_err() {
                 break;
             }
-            cx.background_executor()
-                .timer(Duration::from_secs(30))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(5)).await;
         })
         .detach();
         Self {
@@ -216,10 +217,36 @@ impl FriendsPage {
             code_focus: cx.focus_handle(),
             open: None,
             confirm_remove: false,
+            reported: None,
         }
     }
 
-    /// Send my status and fetch the list.
+    /// Tell the server my status, only if it changed or is getting old.
+    fn report(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let state = self.timer.read(cx).status();
+        let fresh = self
+            .reported
+            .is_some_and(|(old, at)| old == state && at.elapsed() < Duration::from_secs(600));
+        if fresh {
+            return;
+        }
+        // Marked before sending, so a failure waits for the next change or
+        // heartbeat instead of retrying every few seconds.
+        self.reported = Some((state, Instant::now()));
+        let body = json!({ "state": state, "stats": my_progress() });
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = call("PUT", "/status", &token, Some(body)) {
+                    eprintln!("status: {e}");
+                }
+            })
+            .detach();
+    }
+
+    /// Send my status and fetch the list. Used when the page is opened.
     pub fn sync(&mut self, cx: &mut Context<Self>) {
         self.request(None, cx);
     }
@@ -314,6 +341,7 @@ impl FriendsPage {
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.token = None;
+        self.reported = None;
         self.data = None;
         self.message.clear();
         if let Some(path) = session_path() {
@@ -627,6 +655,10 @@ impl Render for FriendsPage {
                 )
                 .child(profile(person, p));
         }
+
+        page = page.child(div().flex().child(
+            button("refresh", "Refresh", p).on_click(cx.listener(|this, _, _, cx| this.sync(cx))),
+        ));
 
         if let Some(data) = &self.data {
             let mine = data.me.friend_code.clone();
