@@ -287,7 +287,7 @@ impl Render for AppView {
                         .px_2()
                         .text_size(px(13.))
                         .window_control_area(WindowControlArea::Drag)
-                        .child("studyroom"),
+                        .child(""),
                 )
                 .child(window_button("win-min", WindowControlArea::Min, frame_text))
                 .child(window_button("win-max", WindowControlArea::Max, frame_text))

@@ -30,7 +30,7 @@ fn main() {
             // opaque background and would hide the glass effect).
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("flo".into()),
+                    title: Some("Onyo".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),

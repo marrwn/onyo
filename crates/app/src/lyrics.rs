@@ -128,7 +128,7 @@ pub fn fetch_all(title: &str, artist: &str, duration_ms: u64) -> Vec<Lyrics> {
 fn get(url: &str) -> ureq::Request {
     ureq::get(url)
         .timeout(std::time::Duration::from_secs(10))
-        .set("User-Agent", "studyroom (flo study timer)")
+        .set("User-Agent", "Onyo (Onyo study timer)")
 }
 
 /// A missing song (404) is `None`, not an error.
