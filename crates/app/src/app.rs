@@ -6,6 +6,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
+use crate::discord::DiscordPage;
 use crate::friends::FriendsPage;
 use crate::model::{is_dark, SettingsModel};
 use crate::rooms::RoomsPage;
@@ -54,6 +55,9 @@ impl AppView {
         let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
         let friends_page = cx.new(|cx| FriendsPage::new(settings.clone(), timer.clone(), cx));
         let rooms_page = cx.new(|cx| RoomsPage::new(settings.clone(), timer.clone(), cx));
+        // It also sends the presence; the settings page keeps it alive.
+        let discord = cx.new(|cx| DiscordPage::new(settings.clone(), timer.clone(), cx));
+        settings_page.update(cx, |page, _| page.discord = Some(discord));
         let width = if settings.read(cx).settings.ui.sidebar_collapsed {
             0.
         } else {
@@ -169,6 +173,7 @@ impl Render for AppView {
             for (id, icon_name, label, section) in [
                 ("nav-general", "users", "General", Section::General),
                 ("nav-timer", "clock", "Timer", Section::Timer),
+                ("nav-discord", "users", "Discord", Section::Discord),
                 ("nav-changelog", "list", "Changelog", Section::Changelog),
                 ("nav-about", "info", "About", Section::About),
             ] {

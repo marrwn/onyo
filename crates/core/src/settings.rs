@@ -240,6 +240,7 @@ pub struct Settings {
     pub background: Background,
     pub ui: UiSettings,
     pub clock: ClockCustomization,
+    pub discord: DiscordSettings,
 }
 
 impl Default for Settings {
@@ -251,6 +252,33 @@ impl Default for Settings {
             background: Background::default(),
             ui: UiSettings::default(),
             clock: ClockCustomization::default(),
+            discord: DiscordSettings::default(),
+        }
+    }
+}
+
+/// Discord Rich Presence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordSettings {
+    pub enabled: bool,
+    /// First and second line. They may hold variables such as `{status}`.
+    pub title: String,
+    pub subtitle: String,
+    /// Index of the chosen logo color.
+    pub logo: usize,
+    /// Show the "Get Onyo" button.
+    pub button: bool,
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            title: "{status}".into(),
+            subtitle: "{today} focused today".into(),
+            logo: 0,
+            button: true,
         }
     }
 }
