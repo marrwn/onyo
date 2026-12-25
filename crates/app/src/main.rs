@@ -48,4 +48,3 @@ fn main() {
                 .detach_and_log_err(cx);
         });
 }
-
