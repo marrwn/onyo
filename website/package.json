@@ -3,5 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": { "dev": "astro dev", "build": "astro build", "preview": "astro preview" },
-  "dependencies": { "astro": "^7.5.3" }
+  "dependencies": { "astro": "^7.5.3" },
+  "packageManager": "pnpm@9.15.0"
 }
