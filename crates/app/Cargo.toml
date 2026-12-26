@@ -14,7 +14,7 @@ studyroom-core = { path = "../core" }
 gpui-kit = "1"
 directories = "5"
 image = "0.25"
-rfd = "0.15"
+rfd = "0.18"
 anyhow = "1"
 ureq = { version = "2", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
