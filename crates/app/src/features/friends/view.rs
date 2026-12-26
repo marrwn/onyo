@@ -3,7 +3,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
@@ -14,38 +13,12 @@ use sha2::{Digest, Sha256};
 use studyroom_core::stats::compute;
 use studyroom_core::Palette;
 
-use crate::features::timer::view::TimerView;
+use crate::design::widgets::{avatar, button};
+use crate::shared::backend::{call, download_people, hex, Person, SERVER};
+use crate::shared::paths::session_path;
 use crate::services::history::{day_number, History};
 use crate::shared::settings::SettingsModel;
-
-pub(crate) const SERVER: &str = "https://studyroom-server.securityres.workers.dev";
-
-#[derive(Clone, Deserialize)]
-pub(crate) struct Person {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    #[serde(default)]
-    state: String,
-    #[serde(default)]
-    friend_code: String,
-    #[serde(default)]
-    avatar: Option<String>,
-    #[serde(default)]
-    stats: Progress,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(default)]
-struct Progress {
-    today: u64,
-    last_7: u64,
-    all_time: u64,
-    completed: u64,
-    current_streak: u64,
-    longest_streak: u64,
-    /// Seconds per day, oldest first, ending today.
-    week: Vec<u64>,
-}
+use crate::features::timer::view::TimerView;
 
 /// What friends get to see, from the local history.
 fn my_progress() -> Value {
@@ -68,36 +41,8 @@ fn my_progress() -> Value {
     })
 }
 
-/// Where a downloaded picture is kept. The URL changes when the picture does.
-pub(crate) fn avatar_path(url: &str) -> Option<PathBuf> {
-    let name = hex(&Sha256::digest(url.as_bytes()));
-    session_path().map(|p| p.with_file_name(format!("avatar_{name}.png")))
-}
-
 fn download_avatars(data: &Snapshot) {
     download_people(data.friends.iter().chain(&data.requests).chain([&data.me]));
-}
-
-pub(crate) fn download_people<'a>(people: impl Iterator<Item = &'a Person>) {
-    for url in people.filter_map(|p| p.avatar.as_deref()) {
-        let Some(path) = avatar_path(url).filter(|p| !p.exists()) else {
-            continue;
-        };
-        if !url.starts_with("https://cdn.discordapp.com/") {
-            continue;
-        }
-        let Ok(response) = ureq::get(url).timeout(Duration::from_secs(10)).call() else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        let read = response
-            .into_reader()
-            .take(2 * 1024 * 1024)
-            .read_to_end(&mut bytes);
-        if read.is_ok() {
-            let _ = std::fs::write(path, bytes);
-        }
-    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -105,33 +50,6 @@ struct Snapshot {
     me: Person,
     friends: Vec<Person>,
     requests: Vec<Person>,
-}
-
-pub(crate) fn session_path() -> Option<PathBuf> {
-    crate::shared::paths::session_path()
-}
-
-pub(crate) fn call(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<Value> {
-    let request = ureq::request(method, &format!("{SERVER}{path}"))
-        .timeout(Duration::from_secs(15))
-        .set("Authorization", &format!("Bearer {token}"));
-    let response = match body {
-        Some(body) => request.send_json(body),
-        None => request.call(),
-    };
-    match response {
-        Ok(r) => Ok(r.into_json()?),
-        Err(ureq::Error::Status(401, _)) => bail!("signed out"),
-        Err(ureq::Error::Status(_, r)) => {
-            let body: Value = r.into_json().unwrap_or_default();
-            bail!("{}", body["error"].as_str().unwrap_or("server error"))
-        }
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Waits for the browser to come back to 127.0.0.1, then trades the code
@@ -152,10 +70,9 @@ fn finish_sign_in(listener: TcpListener, verifier: String) -> Result<String> {
         let mut request = String::new();
         let _ = BufReader::new((&stream).take(2049)).read_line(&mut request);
         let mut parts = request.split_whitespace();
-        let code =
-            (request.len() <= 2048 && request.ends_with('\n') && parts.next() == Some("GET"))
-                .then(|| parts.next()?.strip_prefix("/?code=").map(str::to_string))
-                .flatten();
+        let code = (request.len() <= 2048 && request.ends_with('\n') && parts.next() == Some("GET"))
+            .then(|| parts.next()?.strip_prefix("/?code=").map(str::to_string))
+            .flatten();
         let text = "You can close this tab and go back to the app.";
         let _ = write!(
             stream,
@@ -367,54 +284,6 @@ impl FriendsPage {
             self.request(Some(("POST", json!({ "code": code }))), cx);
         }
         cx.notify();
-    }
-}
-
-pub(crate) fn button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(p.panel_border))
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.7))
-        .child(label.to_string())
-}
-
-pub(crate) fn avatar(person: &Person, size: f32) -> AnyElement {
-    let file = person
-        .avatar
-        .as_deref()
-        .and_then(avatar_path)
-        .filter(|p| p.exists());
-    match file {
-        Some(path) => img(path)
-            .flex_none()
-            .size(px(size))
-            .rounded_full()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(size))
-            .rounded_full()
-            .bg(rgba(0x80808055))
-            .text_size(px(size * 0.4))
-            .child(
-                person
-                    .name
-                    .chars()
-                    .take(1)
-                    .collect::<String>()
-                    .to_uppercase(),
-            )
-            .into_any_element(),
     }
 }
 

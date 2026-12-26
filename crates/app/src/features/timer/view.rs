@@ -18,7 +18,7 @@ use studyroom_core::{
 };
 
 use crate::features::timer::chime;
-use crate::features::friends::view::avatar;
+use crate::design::widgets::avatar;
 use crate::services::history::History;
 use crate::features::music::lyrics::{self, Lyrics};
 use crate::shared::settings::SettingsModel;

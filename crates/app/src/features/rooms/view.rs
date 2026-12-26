@@ -16,11 +16,11 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-use crate::features::friends::view::{
-    avatar, button, call, download_people, session_path, Person, SERVER,
-};
-use crate::features::timer::view::TimerView;
+use crate::design::widgets::{avatar, button};
+use crate::shared::backend::{call, download_people, Person, SERVER};
+use crate::shared::paths::session_path;
 use crate::shared::settings::SettingsModel;
+use crate::features::timer::view::TimerView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
@@ -230,10 +230,7 @@ fn wallpaper_path(version: u64) -> Option<PathBuf> {
 fn upload_wallpaper(token: &str, source: Option<String>) -> Result<()> {
     let mut jpeg = std::io::Cursor::new(Vec::new());
     if let Some(source) = source {
-        let picture =
-            crate::features::wallpaper::image::decode_limited(std::path::Path::new(&source))?
-                .thumbnail(1600, 1000)
-                .to_rgb8();
+        let picture = crate::features::wallpaper::image::decode_limited(std::path::Path::new(&source))?.thumbnail(1600, 1000).to_rgb8();
         picture.write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
     }
     ureq::put(&format!("{SERVER}/room/wallpaper"))
