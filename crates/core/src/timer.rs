@@ -103,6 +103,20 @@ impl Timer {
         self.phase
     }
 
+    /// Planned length of the current phase.
+    pub fn planned(&self) -> Duration {
+        self.planned
+    }
+
+    /// Jump to a phase with a length set by someone else, such as a room host.
+    pub fn set_phase_with_total(&mut self, phase: Phase, total: Duration) {
+        self.set_phase(phase);
+        if !total.is_zero() {
+            self.planned = total;
+            self.remaining_at_anchor = total;
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.running_since.is_some()
     }

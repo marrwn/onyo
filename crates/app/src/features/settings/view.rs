@@ -12,9 +12,9 @@ use studyroom_core::{
     ClockSize, ClockStyle, ColorRole, Mode, Palette, Settings, ThemePreset,
 };
 
-use crate::discord::DiscordPage;
-use crate::model::{is_dark, SettingsModel};
-use crate::wallpaper;
+use crate::features::discord::presence::DiscordPage;
+use crate::features::wallpaper::image as wallpaper;
+use crate::shared::settings::{is_dark, SettingsModel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -838,7 +838,7 @@ impl SettingsPage {
             this.settings.update(cx, |m, cx| m.toggle_glow(cx));
         }));
         let mut providers = div().flex().flex_col().gap_1().p_2();
-        let names = std::iter::once("Auto").chain(crate::lyrics::PROVIDERS);
+        let names = std::iter::once("Auto").chain(crate::features::music::lyrics::PROVIDERS);
         for (i, name) in names.enumerate() {
             // What this provider has for the song that is playing.
             let badge = i.checked_sub(1).and_then(|n| found.get(n)).map(|&kind| {
@@ -1248,13 +1248,13 @@ impl Render for SettingsPage {
 
 /// Embedded font files from assets/fonts so they are always available.
 const BUNDLED_FONTS: &[&[u8]] = &[
-    include_bytes!("../../../assets/fonts/MochiyPopOne-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/Monoton-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/PixelifySans[wght].ttf"),
-    include_bytes!("../../../assets/fonts/ReggaeOne-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/RockSalt-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/RuslanDisplay-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/SedgwickAveDisplay-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/MochiyPopOne-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/Monoton-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/PixelifySans[wght].ttf"),
+    include_bytes!("../../../../../assets/fonts/ReggaeOne-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/RockSalt-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/RuslanDisplay-Regular.ttf"),
+    include_bytes!("../../../../../assets/fonts/SedgwickAveDisplay-Regular.ttf"),
 ];
 
 /// Loads the bundled fonts (plus any extra .ttf/.otf in the fonts folder),

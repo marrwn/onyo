@@ -1,7 +1,6 @@
 //! The local session database.
 
 use chrono::{DateTime, Datelike, Local, Timelike};
-use directories::ProjectDirs;
 use rusqlite::{params, Connection};
 use studyroom_core::stats::Session;
 
@@ -14,11 +13,9 @@ pub struct History(Connection);
 
 impl History {
     pub fn open() -> Option<Self> {
-        let dir = ProjectDirs::from("", "", "studyroom")?
-            .data_dir()
-            .to_path_buf();
-        std::fs::create_dir_all(&dir).ok()?;
-        let db = Connection::open(dir.join("studyroom.db")).ok()?;
+        let path = crate::shared::paths::history_path()?;
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let db = Connection::open(path).ok()?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY,

@@ -1,7 +1,7 @@
 //! The Friends page: Discord sign-in, friend codes, requests and live status.
 //! Network calls run on the background executor, never on the UI thread.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -14,9 +14,9 @@ use sha2::{Digest, Sha256};
 use studyroom_core::stats::compute;
 use studyroom_core::Palette;
 
-use crate::history::{day_number, History};
-use crate::model::SettingsModel;
-use crate::timer_view::TimerView;
+use crate::features::timer::view::TimerView;
+use crate::services::history::{day_number, History};
+use crate::shared::settings::SettingsModel;
 
 pub(crate) const SERVER: &str = "https://studyroom-server.securityres.workers.dev";
 
@@ -108,7 +108,7 @@ struct Snapshot {
 }
 
 pub(crate) fn session_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "flo").map(|d| d.config_dir().join("session.txt"))
+    crate::shared::paths::session_path()
 }
 
 pub(crate) fn call(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<Value> {
@@ -149,14 +149,13 @@ fn finish_sign_in(listener: TcpListener, verifier: String) -> Result<String> {
         };
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut buffer = [0u8; 2048];
-        let n = stream.read(&mut buffer).unwrap_or(0);
-        let request = String::from_utf8_lossy(&buffer[..n]);
-        let code = request
-            .split_whitespace()
-            .nth(1)
-            .and_then(|path| path.strip_prefix("/?code="))
-            .map(str::to_string);
+        let mut request = String::new();
+        let _ = BufReader::new((&stream).take(2049)).read_line(&mut request);
+        let mut parts = request.split_whitespace();
+        let code =
+            (request.len() <= 2048 && request.ends_with('\n') && parts.next() == Some("GET"))
+                .then(|| parts.next()?.strip_prefix("/?code=").map(str::to_string))
+                .flatten();
         let text = "You can close this tab and go back to the app.";
         let _ = write!(
             stream,
@@ -172,6 +171,18 @@ fn finish_sign_in(listener: TcpListener, verifier: String) -> Result<String> {
         .send_json(json!({ "code": code, "verifier": verifier }))?
         .into_json()?;
     Ok(response["token"].as_str().context("no token")?.to_string())
+}
+
+/// Writes the token so only this user can read it (Unix).
+fn save_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(token.as_bytes())
 }
 
 pub struct FriendsPage {
@@ -323,7 +334,7 @@ impl FriendsPage {
                 match result {
                     Ok(token) => {
                         if let Some(path) = session_path() {
-                            if let Err(e) = std::fs::write(path, &token) {
+                            if let Err(e) = save_token(&path, &token) {
                                 eprintln!("could not save the session: {e}");
                             }
                         }

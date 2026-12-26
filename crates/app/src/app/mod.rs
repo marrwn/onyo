@@ -6,14 +6,14 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
-use crate::discord::DiscordPage;
-use crate::friends::FriendsPage;
-use crate::model::{is_dark, SettingsModel};
-use crate::rooms::RoomsPage;
-use crate::settings_view::{Section, SettingsPage};
-use crate::stats_view::StatsPage;
-use crate::timer_view::TimerView;
-use crate::ui::icon;
+use crate::design::icons::icon;
+use crate::features::discord::presence::DiscordPage;
+use crate::features::friends::view::FriendsPage;
+use crate::features::rooms::view::RoomsPage;
+use crate::features::settings::view::{Section, SettingsPage};
+use crate::features::stats::view::StatsPage;
+use crate::features::timer::view::TimerView;
+use crate::shared::settings::{is_dark, SettingsModel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {

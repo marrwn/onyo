@@ -3,23 +3,18 @@
 
 mod app;
 mod assets;
-mod chime;
-mod discord;
-mod friends;
-mod history;
-mod lyrics;
-mod model;
-mod music;
-mod rooms;
-mod settings_view;
-mod stats_view;
-mod timer_view;
-mod ui;
-mod wallpaper;
+mod design;
+mod features;
+mod services;
+mod shared;
 
 use gpui_kit::*;
 
 fn main() {
+    // Before anything reads settings, the session or history.
+    if let Err(e) = shared::paths::migrate_legacy() {
+        eprintln!("could not migrate old files: {e}");
+    }
     gpui_kit::application()
         // Our own icons, falling back to the kit's bundled ones.
         .with_assets(assets::Assets)

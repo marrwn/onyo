@@ -11,10 +11,9 @@ use studyroom_core::{
 };
 
 /// Where the settings file lives: the OS config directory.
-/// Linux: ~/.config/studyroom/settings.toml
+/// Linux: ~/.config/onyo/settings.toml
 fn settings_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "flo")
-        .map(|dirs| dirs.config_dir().join("settings.toml"))
+    crate::shared::paths::settings_path()
 }
 
 pub fn is_dark(p: Palette) -> bool {

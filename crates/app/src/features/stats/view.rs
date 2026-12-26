@@ -7,8 +7,8 @@ use gpui_kit::*;
 use studyroom_core::stats::{compute, weekday, Stats, STREAK_MIN_SECS};
 use studyroom_core::Palette;
 
-use crate::history::{day_number, History};
-use crate::model::SettingsModel;
+use crate::services::history::{day_number, History};
+use crate::shared::settings::SettingsModel;
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

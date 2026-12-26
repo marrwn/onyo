@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use studyroom_core::settings::DiscordSettings;
 use studyroom_core::stats::compute;
 
-use crate::history::{day_number, History};
-use crate::model::SettingsModel;
-use crate::timer_view::TimerView;
+use crate::features::timer::view::TimerView;
+use crate::services::history::{day_number, History};
+use crate::shared::settings::SettingsModel;
 
 /// The Application ID from the Discord Developer Portal (same as the sign-in).
 const CLIENT_ID: &str = "1585882731986952204";
@@ -53,7 +53,12 @@ fn read_frame(pipe: &mut std::fs::File) -> std::io::Result<u32> {
     pipe.read_exact(&mut header)?;
     let op = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
     let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
-    let mut body = vec![0u8; length.min(64 * 1024) as usize];
+    if length > 64 * 1024 {
+        // Drain it, so no partial frame is left in the pipe.
+        std::io::copy(&mut pipe.take(u64::from(length)), &mut std::io::sink())?;
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut body = vec![0u8; length as usize];
     pipe.read_exact(&mut body)?;
     Ok(op)
 }

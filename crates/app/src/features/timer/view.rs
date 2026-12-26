@@ -12,16 +12,16 @@ use studyroom_core::{
     format_mm_ss, BackgroundKind, ClockAnchor, ClockStyle, Palette, PhaseEnd, Timer,
 };
 
-use crate::chime;
-use crate::friends::avatar;
-use crate::history::History;
-use crate::lyrics::{self, Lyrics};
-use crate::model::SettingsModel;
-use crate::music::{app_name, Player};
-use crate::rooms::{Corner, Guest, Scene};
-use crate::settings_view::SettingsPage;
-use crate::ui::{icon, round_button};
-use crate::wallpaper;
+use crate::design::icons::{icon, round_button};
+use crate::features::friends::view::avatar;
+use crate::features::music::lyrics::{self, Lyrics};
+use crate::features::music::view::{app_name, Player};
+use crate::features::rooms::view::{Corner, Guest, Scene};
+use crate::features::settings::view::SettingsPage;
+use crate::features::timer::chime;
+use crate::features::wallpaper::image as wallpaper;
+use crate::services::history::History;
+use crate::shared::settings::SettingsModel;
 
 pub struct TimerView {
     /// The room being shown, if any.
@@ -221,17 +221,16 @@ impl TimerView {
 
     /// The host's timer, as sent to the room.
     pub fn share(&self, cx: &App) -> serde_json::Value {
-        let t = &self.settings.read(cx).settings.timer;
-        let (phase, minutes) = match self.timer.phase() {
-            Phase::Focus => ("focus", t.focus_minutes),
-            Phase::ShortBreak => ("short", t.short_break_minutes),
-            Phase::LongBreak => ("long", t.long_break_minutes),
+        let phase = match self.timer.phase() {
+            Phase::Focus => "focus",
+            Phase::ShortBreak => "short",
+            Phase::LongBreak => "long",
         };
         serde_json::json!({
             "phase": phase,
             "running": self.timer.is_running(),
             "remaining": self.timer.remaining(self.now()).as_millis() as u64,
-            "total": u64::from(minutes) * 60_000,
+            "total": self.timer.planned().as_millis() as u64,
             "blur": self.settings.read(cx).settings.background.blur,
         })
     }
@@ -257,7 +256,7 @@ impl TimerView {
 
     fn take_over(&mut self, guest: Guest) {
         let now = self.now();
-        self.timer.set_phase(guest.phase);
+        self.timer.set_phase_with_total(guest.phase, guest.total);
         let gone = self.timer.remaining(now).saturating_sub(guest.left());
         if guest.running || !gone.is_zero() {
             // Started in the past, so the same time is left.

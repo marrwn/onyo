@@ -9,7 +9,18 @@ use std::path::{Path, PathBuf};
 use directories::ProjectDirs;
 
 fn project() -> Result<ProjectDirs, String> {
-    ProjectDirs::from("", "", "studyroom").ok_or_else(|| "no home directory".to_string())
+    crate::shared::paths::dirs().ok_or_else(|| "no home directory".to_string())
+}
+
+/// Decodes an image within fixed size and memory limits.
+pub(crate) fn decode_limited(path: &Path) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    reader.limits(limits);
+    reader.decode()
 }
 
 fn hash_of(value: impl Hash) -> String {
@@ -36,7 +47,7 @@ pub fn import(source: &Path) -> Result<PathBuf, String> {
 /// The wallpaper's main color. Colorful pixels count more than gray ones,
 /// so a mostly white photo with blue sky still comes out blue.
 pub fn dominant(path: &Path) -> Option<u32> {
-    let small = image::open(path).ok()?.thumbnail(48, 48).to_rgb8();
+    let small = decode_limited(path).ok()?.thumbnail(48, 48).to_rgb8();
     let (mut sum, mut total) = ([0u64; 3], 0u64);
     for px in small.pixels() {
         let [r, g, b] = px.0;
@@ -54,7 +65,7 @@ pub fn dominant(path: &Path) -> Option<u32> {
 
 /// Load a wallpaper file into an RGBA image (converted to BGRA order for GPUI).
 pub fn load_bgra(path: &Path) -> Option<image::RgbaImage> {
-    let mut rgba = image::open(path).ok()?.to_rgba8();
+    let mut rgba = decode_limited(path).ok()?.to_rgba8();
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -117,7 +128,7 @@ pub fn prepare(source: &Path, blur: u32) -> Result<PathBuf, String> {
         return Ok(dest);
     }
 
-    let mut img = image::open(source).map_err(|e| e.to_string())?;
+    let mut img = decode_limited(source).map_err(|e| e.to_string())?;
     // Blurred images have no fine detail, so work smaller (much faster).
     let max = if blur > 0 { 960 } else { 1920 };
     if img.width() > max || img.height() > max {
