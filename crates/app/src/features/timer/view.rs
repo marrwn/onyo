@@ -12,21 +12,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studyroom_core::Phase;
 
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use studyroom_core::{
     format_mm_ss, BackgroundKind, ClockAnchor, ClockStyle, Palette, PhaseEnd, Timer,
 };
 
-use crate::features::timer::chime;
+use crate::design::icons::icon;
 use crate::design::widgets::avatar;
-use crate::services::history::History;
 use crate::features::music::lyrics::{self, Lyrics};
-use crate::shared::settings::SettingsModel;
 use crate::features::music::view::{app_name, Player};
 use crate::features::rooms::view::{Corner, Guest, Scene};
 use crate::features::settings::view::SettingsPage;
-use crate::design::icons::{icon, round_button};
+use crate::features::timer::chime;
 use crate::features::wallpaper::image as wallpaper;
+use crate::services::history::History;
+use crate::shared::settings::SettingsModel;
 
 pub struct TimerView {
     /// The room being shown, if any.
@@ -230,7 +232,7 @@ const UNSUNG_ALPHA: f32 = 0.58;
 
 fn lyric_line(
     line: &lyrics::Line,
-    current: usize,
+    _current: usize,
     now: u64,
     k: f32,
     glow: bool,

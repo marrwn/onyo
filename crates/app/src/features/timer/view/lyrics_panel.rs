@@ -67,19 +67,16 @@ impl TimerView {
     pub(super) fn lyrics_box(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let k: f32 = [0.8, 1.0, 1.3][self.settings.read(cx).music_size];
         // A fixed height, so the card does not jump from line to line.
-        let panel = div()
+        let panel = v_flex()
             .id("lyrics")
-            .flex()
-            .flex_col()
             .min_h(px(80. * k))
             .px(px(16. * k))
             .py(px(12. * k))
             .text_color(rgb(p.text));
         let note = |text: &'static str| {
-            div()
+            Label::new(text)
                 .text_size(px(14. * k))
                 .text_color(rgb(p.muted_text))
-                .child(text)
         };
 
         let glow = self.settings.read(cx).lyrics_glow;
@@ -99,7 +96,7 @@ impl TimerView {
                 .text_size(px(15. * k))
                 .children(
                     text.lines()
-                        .map(|line| div().flex_none().child(line.to_string())),
+                        .map(|line| Label::new(line.to_string()).flex_none()),
                 ),
             Some(Lyrics::Synced(lines, _)) => {
                 let now = self.player.position_ms();
@@ -110,16 +107,11 @@ impl TimerView {
                     .get(current)
                     .map(|line| lyric_line(line, current, now, k, glow, p));
                 // Each new line glides up into place.
-                let column = div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .children(shown)
-                    .with_animation(
-                        ("glide", current),
-                        Animation::new(Duration::from_millis(950)).with_easing(ease_in_out),
-                        move |el, t| el.top(px(16. * k * (1. - t))),
-                    );
+                let column = v_flex().relative().children(shown).with_animation(
+                    ("glide", current),
+                    Animation::new(Duration::from_millis(950)).with_easing(ease_in_out),
+                    move |el, t| el.top(px(16. * k * (1. - t))),
+                );
                 panel.justify_center().overflow_hidden().child(column)
             }
         }

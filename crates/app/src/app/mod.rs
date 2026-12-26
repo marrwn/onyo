@@ -1,9 +1,15 @@
 //! Root view: in-app title bar, glassy hideable sidebar, current page.
 
+use std::path::Path;
 use std::time::Duration;
 
+use gpui_kit::component::avatar::Avatar;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::resizable::{resize_handle, HandleEdge};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::InteractiveElementExt as _;
+use gpui_kit::component::Sizable;
+use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
 
@@ -26,14 +32,25 @@ enum Page {
 }
 
 const SIDEBAR_WIDTH: f32 = 220.0;
+const MIN_SIDEBAR_WIDTH: f32 = 160.0;
+const MAX_SIDEBAR_WIDTH: f32 = 400.0;
 const PANEL_WIDTH: f32 = 420.0;
 
 // Title bar: a thin top edge with two tabs hanging from it.
-const EDGE: f32 = 8.0; // same thickness as the other sides of the frame
+const EDGE: f32 = 8.0;
 const TAB_H: f32 = 40.0;
 const LEFT_TAB: f32 = 76.0;
 const RIGHT_TAB: f32 = 120.0;
 const TAB_RADIUS: f32 = 14.0;
+
+#[derive(Clone)]
+struct ResizeSidebar;
+
+impl Render for ResizeSidebar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 pub struct AppView {
     settings: Entity<SettingsModel>,
@@ -43,38 +60,35 @@ pub struct AppView {
     stats_page: Entity<StatsPage>,
     friends_page: Entity<FriendsPage>,
     rooms_page: Entity<RoomsPage>,
-    /// Glass setting last sent to the OS window.
     applied_glass: Option<bool>,
-    /// Light or dark last given to the kit's own components (menus).
     applied_dark: Option<bool>,
-    /// The sidebar is showing the timer settings instead of the pages.
     customize: bool,
-    /// Sidebar width before and after the latest change, for the animation.
-    width_from: f32,
-    width_to: f32,
+    sidebar_width: f32,
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
-        let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
-        let friends_page = cx.new(|cx| FriendsPage::new(settings.clone(), timer.clone(), cx));
+
+        let friends_page =
+            cx.new(|cx| FriendsPage::new(settings.clone(), timer.clone(), window, cx));
+        // Sidebar header shows Discord name and friend count from here.
+        cx.observe(&friends_page, |_, _, cx| cx.notify()).detach();
+
+        let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), friends_page.clone(), cx));
         let rooms_page = cx.new(|cx| RoomsPage::new(settings.clone(), timer.clone(), window, cx));
-        // It also sends the presence; the settings page keeps it alive.
+
+        // Presence worker; the settings page keeps it alive.
         let discord = cx.new(|cx| DiscordPage::new(settings.clone(), timer.clone(), cx));
         settings_page.update(cx, |page, _| page.discord = Some(discord));
-        let width = if settings.read(cx).settings.ui.sidebar_collapsed {
-            0.
-        } else {
-            SIDEBAR_WIDTH
-        };
+
         Self {
             customize: false,
-            width_from: width,
-            width_to: width,
+            sidebar_width: SIDEBAR_WIDTH,
             stats_page,
             friends_page,
             rooms_page,
@@ -87,7 +101,6 @@ impl AppView {
         }
     }
 
-    /// The two title bar tabs, drawn over the top of the page area.
     fn title_bar(&self, frame: Rgba, text: Rgba, cx: &mut Context<Self>) -> Div {
         let left = div()
             .absolute()
@@ -107,7 +120,6 @@ impl AppView {
                     .tooltip(|window, cx| Tooltip::new("Toggle sidebar").build(window, cx))
                     .child(icon("panel", 18., text))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        // While customizing, this button just closes the panel.
                         if this.customize && this.page == Page::Home {
                             this.customize = false;
                             cx.notify();
@@ -156,7 +168,6 @@ impl AppView {
                 .absolute()
                 .size_full(),
             )
-            // Drag strip between the tabs.
             .child(
                 div()
                     .absolute()
@@ -178,6 +189,7 @@ impl Render for AppView {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         self.settings.update(cx, |m, _| m.system_dark = system_dark);
+
         let (font, font_size) = {
             let ui = &self.settings.read(cx).settings.ui;
             (ui.font.clone(), ui.font_size as f32)
@@ -187,6 +199,7 @@ impl Render for AppView {
             let p = self.settings.read(cx).palette();
             (p, ui.sidebar_collapsed, ui.glass)
         };
+
         if self.applied_glass != Some(glass) {
             window.set_background_appearance(if glass {
                 WindowBackgroundAppearance::Blurred
@@ -218,30 +231,100 @@ impl Render for AppView {
         let frame = p.panel_border;
         let frame_text = rgb(best_text_on(frame));
 
-        // Translucent when glassy, so the OS blur shows through.
         let alpha = if glass { 0xb0 } else { 0xff };
         let customize = self.customize && page == Page::Home;
-        let target = if customize {
+        let width = if customize {
             PANEL_WIDTH
         } else if hidden {
             0.
         } else {
-            SIDEBAR_WIDTH
+            self.sidebar_width
         };
-        if target != self.width_to {
-            self.width_from = self.width_to;
-            self.width_to = target;
-        }
-        let (from, to) = (self.width_from, self.width_to);
+
         let mut sidebar = div()
+            .id("sidebar")
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
             .h_full()
             .overflow_hidden()
+            .w(px(width))
             .py_3()
             .gap_1()
-            .bg(rgba((p.rail_bg << 8) | alpha));
+            .bg(rgba((p.rail_bg << 8) | alpha))
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<ResizeSidebar>, _, cx| {
+                    let x: f32 = (e.event.position.x - e.bounds.left()).into();
+                    this.sidebar_width = x.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+                    cx.notify();
+                }),
+            );
+
+        if !customize {
+            let (user_name, user_avatar) = {
+                let ui = &self.settings.read(cx).settings.ui;
+                (ui.name.clone(), ui.avatar.clone())
+            };
+            let avatar_file = user_avatar.filter(|p| Path::new(p).exists());
+            let mut avatar = Avatar::new().with_size(px(36.)).rounded(px(10.));
+            if let Some(path) = avatar_file {
+                avatar = avatar.src(std::path::PathBuf::from(path));
+            } else if !user_name.is_empty() {
+                avatar = avatar.name(user_name.clone());
+            }
+
+            let display_name = if user_name.is_empty() {
+                "Welcome".to_string()
+            } else {
+                user_name.clone()
+            };
+
+            // Discord identity comes from FriendsPage (friends/view.rs).
+            let discord_name = self
+                .friends_page
+                .read(cx)
+                .discord_name()
+                .unwrap_or_else(|| "Guest".to_string());
+
+            sidebar = sidebar
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_3()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .child(
+                            div()
+                                .mx(px(6.))
+                                .my(px(2.))
+                                .p(px(2.))
+                                .rounded_full()
+                                .child(avatar),
+                        )
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(px(2.))
+                                .child(
+                                    Label::new(display_name)
+                                        .text_size(px(17.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(p.text))
+                                        .truncate(),
+                                )
+                                .child(
+                                    Label::new(discord_name)
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted_text))
+                                        .truncate(),
+                                ),
+                        ),
+                )
+                .child(div().h(px(1.)).mx(px(14.)).mb(px(8.)).bg(rgba(0xffffff18)));
+        }
+
         if customize {
             let panel = self.timer.read(cx).settings_panel();
             sidebar = sidebar.child(
@@ -324,13 +407,19 @@ impl Render for AppView {
                         ),
                     );
         }
-        let sidebar = sidebar.with_animation(
-            ("sidebar", to as usize),
-            Animation::new(Duration::from_millis(180)).with_easing(ease_in_out),
-            move |el, t| el.w(px(from + (to - from) * t)),
-        );
 
-        // Hidden in fullscreen, leaving only the thin top edge.
+        if !customize && !hidden {
+            sidebar = sidebar.child(
+                resize_handle("sidebar-edge", Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(ResizeSidebar, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_width = SIDEBAR_WIDTH;
+                        cx.notify();
+                    })),
+            );
+        }
+
         let title_bar =
             (!window.is_fullscreen()).then(|| self.title_bar(rgb(frame), frame_text, cx));
 
@@ -376,15 +465,13 @@ impl Render for AppView {
                     .bg(rgb(frame))
                     .child(div().flex_none().h(px(EDGE)))
                     .child(page_area)
-                    // Last, so it draws over the page.
                     .children(title_bar),
             )
     }
 }
 
-/// One tab with inverse curves into the frame. `mirror` puts it on the right.
 fn paint_tab(bounds: Bounds<Pixels>, width: f32, mirror: bool, color: Rgba, window: &mut Window) {
-    const K: f32 = 0.5523; // cubic approximation of a quarter circle
+    const K: f32 = 0.5523;
     let at = |x: f32, y: f32| {
         let x = if mirror {
             bounds.size.width - px(x)
@@ -413,8 +500,6 @@ fn paint_tab(bounds: Bounds<Pixels>, width: f32, mirror: bool, color: Rgba, wind
     }
 }
 
-/// On Windows the OS performs these from the control area (with snap
-/// layouts). Elsewhere we handle the click ourselves.
 fn window_button(name: &'static str, area: WindowControlArea, color: Rgba) -> Stateful<Div> {
     let button = div()
         .id(name)

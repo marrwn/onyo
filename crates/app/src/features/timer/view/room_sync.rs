@@ -1,7 +1,6 @@
 use super::*;
 
 impl TimerView {
-    /// Jump to a phase from the tabs. It arrives paused at full length.
     pub(super) fn guest(&self) -> Option<Guest> {
         self.room.as_ref().and_then(|r| r.guest)
     }
@@ -84,16 +83,16 @@ impl TimerView {
     /// Everyone's pictures, in the corner chosen on the Rooms page.
     pub(super) fn crowd(&self) -> Option<Div> {
         let room = self.room.as_ref()?;
-        let mut row = div().absolute().flex().gap_2();
+        let mut row = h_flex().absolute().gap_2();
+        if room.vertical {
+            row = row.flex_col();
+        }
         row = match room.corner {
             Corner::TopLeft => row.top_3().left_3(),
             Corner::TopRight => row.top_3().right_3(),
             Corner::BottomLeft => row.bottom_3().left_3(),
             Corner::BottomRight => row.bottom_3().right_3(),
         };
-        if room.vertical {
-            row = row.flex_col();
-        }
         Some(row.children(room.members.iter().map(|person| avatar(person, 36.))))
     }
 }
