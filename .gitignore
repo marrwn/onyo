@@ -7,3 +7,6 @@ server/.wrangler/
 server/node_modules/
 server/.dev.vars*
 server/.env*
+
+website/node_modules/
+website/.astro/

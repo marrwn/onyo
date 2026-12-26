@@ -8,6 +8,11 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    Icon, Sizable as _,
+};
 use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,10 +22,10 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::design::widgets::{avatar, button};
+use crate::features::timer::view::TimerView;
 use crate::shared::backend::{call, download_people, Person, SERVER};
 use crate::shared::paths::session_path;
 use crate::shared::settings::SettingsModel;
-use crate::features::timer::view::TimerView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
@@ -230,7 +235,10 @@ fn wallpaper_path(version: u64) -> Option<PathBuf> {
 fn upload_wallpaper(token: &str, source: Option<String>) -> Result<()> {
     let mut jpeg = std::io::Cursor::new(Vec::new());
     if let Some(source) = source {
-        let picture = crate::features::wallpaper::image::decode_limited(std::path::Path::new(&source))?.thumbnail(1600, 1000).to_rgb8();
+        let picture =
+            crate::features::wallpaper::image::decode_limited(std::path::Path::new(&source))?
+                .thumbnail(1600, 1000)
+                .to_rgb8();
         picture.write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
     }
     ureq::put(&format!("{SERVER}/room/wallpaper"))
@@ -269,8 +277,7 @@ pub struct RoomsPage {
     /// The last timer sent as host, and when.
     sent: Option<(SharedTimer, Instant)>,
     message: String,
-    typed: String,
-    code_focus: FocusHandle,
+    code_input: Entity<InputState>,
     host_wallpaper: bool,
     corner: Corner,
     vertical: bool,
@@ -282,6 +289,7 @@ impl RoomsPage {
     pub fn new(
         settings: Entity<SettingsModel>,
         timer: Entity<TimerView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
@@ -308,6 +316,21 @@ impl RoomsPage {
         let host_wallpaper = n.next().flatten() != Some(0);
         let corner = CORNERS[n.next().flatten().filter(|&c| c < 4).unwrap_or(1)].1;
         let vertical = n.next().flatten() == Some(1);
+        let code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Type the 6-digit code")
+                .mask_pattern("999999")
+        });
+        cx.subscribe_in(
+            &code_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.join(window, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             settings,
             timer,
@@ -316,8 +339,7 @@ impl RoomsPage {
             link: None,
             sent: None,
             message: String::new(),
-            typed: String::new(),
-            code_focus: cx.focus_handle(),
+            code_input,
             host_wallpaper,
             corner,
             vertical,
@@ -539,9 +561,11 @@ impl RoomsPage {
         cx.notify();
     }
 
-    fn join(&mut self, cx: &mut Context<Self>) {
-        if self.typed.len() == 6 {
-            let code = std::mem::take(&mut self.typed);
+    fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.code_input.read(cx).value().to_string();
+        if code.len() == 6 {
+            self.code_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
             self.request(Some(("POST", "/room/join", json!({ "code": code }))), cx);
         } else {
             self.message = "Room codes have 6 digits.".into();
@@ -591,116 +615,94 @@ impl Render for RoomsPage {
             return page.child("Sign in with Discord on the Friends page first.");
         }
 
-        let page = match &self.room {
-            None => {
-                let typed = if self.typed.is_empty() {
-                    "Type the 6-digit code".to_string()
-                } else {
-                    self.typed.clone()
-                };
-                page.child(
-                    div()
-                        .flex()
-                        .child(button("host", "Host a room", p).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.request(Some(("POST", "/room", json!({}))), cx);
-                            },
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            button("room-code", &typed, p)
-                                .w(px(220.))
-                                .track_focus(&self.code_focus)
-                                .focus(|s| s.border_color(rgb(p.accent)))
-                                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                                    match e.keystroke.key.as_str() {
-                                        "enter" => this.join(cx),
-                                        "backspace" => {
-                                            this.typed.pop();
-                                        }
-                                        k if k.len() == 1
-                                            && k.as_bytes()[0].is_ascii_digit()
-                                            && this.typed.len() < 6 =>
-                                        {
-                                            this.typed.push_str(k);
-                                        }
-                                        _ => return,
-                                    }
-                                    cx.notify();
+        let page =
+            match &self.room {
+                None => page
+                    .child(
+                        div().flex().child(
+                            Button::new("host")
+                                .icon(Icon::empty().path("studyroom/confetti.svg"))
+                                .primary()
+                                .large()
+                                .label("Host a room")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.request(Some(("POST", "/room", json!({}))), cx);
                                 })),
-                        )
-                        .child(
-                            button("join", "Join", p)
-                                .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
                         ),
-                )
-            }
-            Some(room) => {
-                let note = if room.host {
-                    "You're hosting. Start the timer on the Timer page."
-                } else if room.state.host_away {
-                    "The host is away."
-                } else {
-                    "The host runs the timer."
-                };
-                page.child(
-                    div()
-                        .text_size(px(48.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(room.code.clone()),
-                )
-                .child(note)
-                .child(div().flex().flex_wrap().gap_4().children(
-                    room.state.members.iter().enumerate().map(|(i, person)| {
-                        let id = person.id.clone();
-                        let can_kick = room.host && person.id != room.state.you;
+                    )
+                    .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1()
-                            .child(avatar(person, 56.))
-                            .child(div().text_size(px(12.)).child(person.name.clone()))
-                            .children(can_kick.then(|| {
-                                button(("kick", i), "Kick", p).text_size(px(12.)).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        let body = json!({ "id": id.clone() });
-                                        this.request(Some(("POST", "/room/kick", body)), cx);
-                                    }),
-                                )
+                            .gap_2()
+                            .child(div().w(px(220.)).child(Input::new(&self.code_input)))
+                            .child(Button::new("join").label("Join").primary().on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.join(window, cx);
+                                }),
+                            )),
+                    ),
+                Some(room) => {
+                    let note = if room.host {
+                        "You're hosting. Start the timer on the Timer page."
+                    } else if room.state.host_away {
+                        "The host is away."
+                    } else {
+                        "The host runs the timer."
+                    };
+                    page.child(
+                        div()
+                            .text_size(px(48.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(room.code.clone()),
+                    )
+                    .child(note)
+                    .child(div().flex().flex_wrap().gap_4().children(
+                        room.state.members.iter().enumerate().map(|(i, person)| {
+                            let id = person.id.clone();
+                            let can_kick = room.host && person.id != room.state.you;
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_1()
+                                .child(avatar(person, 56.))
+                                .child(div().text_size(px(12.)).child(person.name.clone()))
+                                .children(can_kick.then(|| {
+                                    button(("kick", i), "Kick", p).text_size(px(12.)).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            let body = json!({ "id": id.clone() });
+                                            this.request(Some(("POST", "/room/kick", body)), cx);
+                                        }),
+                                    )
+                                }))
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button("leave", "Leave room", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.request(Some(("DELETE", "/room", json!({}))), cx);
+                                },
+                            )))
+                            .children(room.host.then(|| {
+                                button("new-code", "New code", p).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.request(Some(("POST", "/room/code", json!({}))), cx);
+                                    },
+                                ))
                             }))
-                    }),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(button("leave", "Leave room", p).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.request(Some(("DELETE", "/room", json!({}))), cx);
-                            },
-                        )))
-                        .children(room.host.then(|| {
-                            button("new-code", "New code", p).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.request(Some(("POST", "/room/code", json!({}))), cx);
-                                },
-                            ))
-                        }))
-                        .children(room.host.then(|| {
-                            button("delete", "Delete room", p).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.request(Some(("DELETE", "/room/all", json!({}))), cx);
-                                },
-                            ))
-                        })),
-                )
-            }
-        };
+                            .children(room.host.then(|| {
+                                button("delete", "Delete room", p).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.request(Some(("DELETE", "/room/all", json!({}))), cx);
+                                    },
+                                ))
+                            })),
+                    )
+                }
+            };
 
         let mut corners = div().flex().flex_wrap().gap_2();
         for (i, (label, corner)) in CORNERS.into_iter().enumerate() {

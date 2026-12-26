@@ -8,6 +8,7 @@ mod features;
 mod services;
 mod shared;
 
+use gpui_kit::component::Root;
 use gpui_kit::*;
 
 fn main() {
@@ -40,7 +41,11 @@ fn main() {
                 window_min_size: Some(size(px(900.), px(600.))),
                 ..Default::default()
             };
-            cx.open_window(options, |_, cx| cx.new(|cx| app::AppView::new(cx)))
-                .detach_and_log_err(cx);
+            cx.open_window(options, |window, cx| {
+                let view = cx.new(|cx| app::AppView::new(window, cx));
+                // Kit inputs need a Root; transparent keeps the glass effect.
+                cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
+            })
+            .detach_and_log_err(cx);
         });
 }

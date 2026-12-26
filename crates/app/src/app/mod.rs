@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use studyroom_core::{best_text_on, Palette};
@@ -27,6 +28,13 @@ enum Page {
 const SIDEBAR_WIDTH: f32 = 220.0;
 const PANEL_WIDTH: f32 = 420.0;
 
+// Title bar: a thin top edge with two tabs hanging from it.
+const EDGE: f32 = 8.0; // same thickness as the other sides of the frame
+const TAB_H: f32 = 40.0;
+const LEFT_TAB: f32 = 76.0;
+const RIGHT_TAB: f32 = 120.0;
+const TAB_RADIUS: f32 = 14.0;
+
 pub struct AppView {
     settings: Entity<SettingsModel>,
     page: Page,
@@ -47,14 +55,14 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|_| SettingsModel::load());
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let timer = cx.new(|cx| TimerView::new(settings.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(settings.clone(), cx));
         let stats_page = cx.new(|cx| StatsPage::new(settings.clone(), cx));
         let friends_page = cx.new(|cx| FriendsPage::new(settings.clone(), timer.clone(), cx));
-        let rooms_page = cx.new(|cx| RoomsPage::new(settings.clone(), timer.clone(), cx));
+        let rooms_page = cx.new(|cx| RoomsPage::new(settings.clone(), timer.clone(), window, cx));
         // It also sends the presence; the settings page keeps it alive.
         let discord = cx.new(|cx| DiscordPage::new(settings.clone(), timer.clone(), cx));
         settings_page.update(cx, |page, _| page.discord = Some(discord));
@@ -77,6 +85,89 @@ impl AppView {
             applied_glass: None,
             applied_dark: None,
         }
+    }
+
+    /// The two title bar tabs, drawn over the top of the page area.
+    fn title_bar(&self, frame: Rgba, text: Rgba, cx: &mut Context<Self>) -> Div {
+        let left = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .w(px(LEFT_TAB))
+            .h(px(TAB_H))
+            .child(
+                div()
+                    .id("toggle-sidebar")
+                    .occlude()
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Toggle sidebar").build(window, cx))
+                    .child(icon("panel", 18., text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // While customizing, this button just closes the panel.
+                        if this.customize && this.page == Page::Home {
+                            this.customize = false;
+                            cx.notify();
+                        } else {
+                            this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("toggle-customize")
+                    .occlude()
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Timer settings").build(window, cx))
+                    .child(icon("brush", 18., text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.customize = !(this.customize && this.page == Page::Home);
+                        this.page = Page::Home;
+                        cx.notify();
+                    })),
+            );
+        let right = div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .w(px(RIGHT_TAB))
+            .h(px(TAB_H))
+            .child(window_button("shrink", WindowControlArea::Min, text))
+            .child(window_button("fullscreen", WindowControlArea::Max, text))
+            .child(window_button("win-close", WindowControlArea::Close, text));
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        paint_tab(bounds, LEFT_TAB, false, frame, window);
+                        paint_tab(bounds, RIGHT_TAB, true, frame, window);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            // Drag strip between the tabs.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(LEFT_TAB))
+                    .right(px(RIGHT_TAB))
+                    .h(px(20.))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(left)
+            .child(right)
     }
 }
 
@@ -171,10 +262,10 @@ impl Render for AppView {
                 }),
             ));
             for (id, icon_name, label, section) in [
-                ("nav-general", "users", "General", Section::General),
-                ("nav-timer", "clock", "Timer", Section::Timer),
-                ("nav-discord", "users", "Discord", Section::Discord),
-                ("nav-changelog", "list", "Changelog", Section::Changelog),
+                ("nav-general", "sliders", "General", Section::General),
+                ("nav-timer", "timer", "Timer", Section::Timer),
+                ("nav-discord", "discord", "Discord", Section::Discord),
+                ("nav-changelog", "notepad", "Changelog", Section::Changelog),
                 ("nav-about", "info", "About", Section::About),
             ] {
                 sidebar = sidebar.child(
@@ -190,50 +281,48 @@ impl Render for AppView {
                 );
             }
         } else {
-            sidebar = sidebar
-                .child(
-                    nav_item("nav-home", "clock", "Timer", page == Page::Home, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page = Page::Home;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    nav_item("nav-stats", "users", "Profile", page == Page::Stats, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page = Page::Stats;
-                            this.stats_page.update(cx, |stats, cx| stats.refresh(cx));
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    nav_item("nav-friends", "users", "Friends", page == Page::Friends, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page = Page::Friends;
-                            this.friends_page.update(cx, |friends, cx| friends.sync(cx));
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    nav_item("nav-rooms", "users", "Rooms", page == Page::Rooms, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page = Page::Rooms;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(div().flex_1())
-                .child(
-                    nav_item("nav-settings", "sliders", "Settings", false, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.page = Page::Settings;
-                            cx.notify();
-                        }),
-                    ),
-                );
+            sidebar =
+                sidebar
+                    .child(
+                        nav_item("nav-home", "timer", "Timer", page == Page::Home, p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.page = Page::Home;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        nav_item("nav-stats", "user-check", "Profile", page == Page::Stats, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page = Page::Stats;
+                                this.stats_page.update(cx, |stats, cx| stats.refresh(cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        nav_item("nav-friends", "users", "Friends", page == Page::Friends, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page = Page::Friends;
+                                this.friends_page.update(cx, |friends, cx| friends.sync(cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        nav_item("nav-rooms", "confetti", "Rooms", page == Page::Rooms, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.page = Page::Rooms;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        nav_item("nav-settings", "gear", "Settings", false, p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.page = Page::Settings;
+                                cx.notify();
+                            }),
+                        ),
+                    );
         }
         let sidebar = sidebar.with_animation(
             ("sidebar", to as usize),
@@ -241,67 +330,9 @@ impl Render for AppView {
             move |el, t| el.w(px(from + (to - from) * t)),
         );
 
-        let fullscreen = window.is_fullscreen();
-
-        // Title bar: part of the frame around the wallpaper.
-        // In fullscreen, shrink to match the other sides (8px) and hide contents.
-        let title_bar = if fullscreen {
-            div().flex_none().h(px(8.))
-        } else {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(38.))
-                .text_color(frame_text)
-                .child(
-                    div()
-                        .id("toggle-sidebar")
-                        .px_3()
-                        .cursor_pointer()
-                        .child(icon("panel", 18., frame_text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            // While customizing, this button just closes the panel.
-                            if this.customize && this.page == Page::Home {
-                                this.customize = false;
-                                cx.notify();
-                            } else {
-                                this.settings.update(cx, |m, cx| m.toggle_sidebar(cx));
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("toggle-customize")
-                        .pl_1()
-                        .pr_3()
-                        .cursor_pointer()
-                        .child(icon("sliders", 18., frame_text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.customize = !(this.customize && this.page == Page::Home);
-                            this.page = Page::Home;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .h_full()
-                        .items_center()
-                        .px_2()
-                        .text_size(px(13.))
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(""),
-                )
-                .child(window_button("win-min", WindowControlArea::Min, frame_text))
-                .child(window_button("win-max", WindowControlArea::Max, frame_text))
-                .child(window_button(
-                    "win-close",
-                    WindowControlArea::Close,
-                    frame_text,
-                ))
-        };
+        // Hidden in fullscreen, leaving only the thin top edge.
+        let title_bar =
+            (!window.is_fullscreen()).then(|| self.title_bar(rgb(frame), frame_text, cx));
 
         let page_area = div()
             .flex()
@@ -336,36 +367,71 @@ impl Render for AppView {
             .child(sidebar)
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .h_full()
                     .min_w_0()
                     .bg(rgb(frame))
-                    .child(title_bar)
-                    .child(page_area),
+                    .child(div().flex_none().h(px(EDGE)))
+                    .child(page_area)
+                    // Last, so it draws over the page.
+                    .children(title_bar),
             )
+    }
+}
+
+/// One tab with inverse curves into the frame. `mirror` puts it on the right.
+fn paint_tab(bounds: Bounds<Pixels>, width: f32, mirror: bool, color: Rgba, window: &mut Window) {
+    const K: f32 = 0.5523; // cubic approximation of a quarter circle
+    let at = |x: f32, y: f32| {
+        let x = if mirror {
+            bounds.size.width - px(x)
+        } else {
+            px(x)
+        };
+        point(bounds.origin.x + x, bounds.origin.y + px(y))
+    };
+    let turn = |p: &mut PathBuilder, a: Point<Pixels>, c: Point<Pixels>, b: Point<Pixels>| {
+        p.line_to(a);
+        p.cubic_bezier_to(b, a + (c - a) * K, b + (c - b) * K);
+    };
+    let (e, h, r, w) = (EDGE, TAB_H, TAB_RADIUS, width);
+
+    let mut p = PathBuilder::fill();
+    p.move_to(at(0., 0.));
+    p.line_to(at(w + r, 0.));
+    turn(&mut p, at(w + r, e), at(w, e), at(w, e + r));
+    turn(&mut p, at(w, h - r), at(w, h), at(w - r, h));
+    turn(&mut p, at(e + r, h), at(e, h), at(e, h + r));
+    p.line_to(at(0., h + r));
+    p.close();
+
+    if let Ok(path) = p.build() {
+        window.paint_path(path, color);
     }
 }
 
 /// On Windows the OS performs these from the control area (with snap
 /// layouts). Elsewhere we handle the click ourselves.
 fn window_button(name: &'static str, area: WindowControlArea, color: Rgba) -> Stateful<Div> {
-    let close = name == "win-close";
     let button = div()
         .id(name)
         .flex()
         .items_center()
         .justify_center()
-        .w(px(46.))
+        .w(px(RIGHT_TAB / 3.))
         .h_full()
         .window_control_area(area)
-        .hover(move |s| {
-            s.bg(if close {
-                rgb(0xe81123)
-            } else {
-                rgba(0xffffff22)
-            })
+        .tooltip(move |window, cx| {
+            let label = match name {
+                "win-min" => "Minimize",
+                "win-max" if window.is_maximized() => "Restore",
+                "win-max" => "Maximize",
+                _ => "Close",
+            };
+            Tooltip::new(label).build(window, cx)
         })
         .child(icon(name, 16., color));
     if cfg!(target_os = "windows") {
