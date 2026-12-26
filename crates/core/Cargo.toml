@@ -6,4 +6,4 @@ description = "UI-free logic for the study timer: no GPUI, no network."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1.2"
