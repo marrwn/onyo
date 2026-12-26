@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "marrwn/onyo"; // TODO
-pub const WEBSITE: &str = "https://onyo.github.io"; // TODO
+pub const WEBSITE: &str = "https://marrwn.github.io/onyo"; // TODO
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const INSTALLER: &str = "onyo-setup.exe";

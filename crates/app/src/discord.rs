@@ -16,7 +16,7 @@ use crate::timer_view::TimerView;
 
 /// The Application ID from the Discord Developer Portal (same as the sign-in).
 const CLIENT_ID: &str = "1585882731986952204";
-const BUTTON_URL: &str = "https://github.com/marrwn/studypal";
+const BUTTON_URL: &str = "https://marrwn.github.io/onyo/";
 
 /// (name shown here, asset key in the portal under Rich Presence > Art Assets).
 const LOGOS: &[(&str, &str)] = &[
