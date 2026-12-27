@@ -44,6 +44,15 @@ impl AssetSource for Assets {
                 "../../../assets/logo/logo.png"
             ))));
         }
+
+        if let Some(bytes) = path
+            .strip_prefix("studyroom/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .and_then(file)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+
         let ours = path
             .strip_prefix("studyroom/")
             .and_then(|p| p.strip_suffix(".svg"))
@@ -60,4 +69,41 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         gpui_kit::assets::Assets.list(path)
     }
+}
+
+/// SVG files from the root `assets/icons/` folder, embedded at compile time.
+fn file(name: &str) -> Option<&'static [u8]> {
+    macro_rules! svg_file {
+        ($f:literal) => {
+            include_bytes!(concat!("../../../assets/icons/", $f, ".svg")).as_slice()
+        };
+    }
+    Some(match name {
+        // These replace your hand-drawn icons, so call sites stay the same.
+        "clock" => svg_file!("clock-duotone"),
+        "sliders" => svg_file!("sliders-horizontal-duotone"),
+        "panel" => svg_file!("sidebar-simple-duotone"),
+        "users" => svg_file!("users-duotone"),
+        "info" => svg_file!("info-duotone"),
+        "win-min" => svg_file!("minus-bold"),
+        "win-close" => svg_file!("x-bold"),
+
+        // New icons.
+        "gear" => svg_file!("gear-fill"),
+        "plus" => svg_file!("plus-bold"),
+        "timer" => svg_file!("timer-duotone"),
+        "headphones" => svg_file!("headphones-duotone"),
+        "image" => svg_file!("image-duotone"),
+        "notepad" => svg_file!("notepad-duotone"),
+        "brush" => svg_file!("paint-brush-household-duotone"),
+        "discord" => svg_file!("discord-logo-duotone"),
+        "spotify" => svg_file!("spotify-logo-fill"),
+        "confetti" => svg_file!("confetti-duotone"),
+        "enter" => svg_file!("arrow-bend-down-left-fill"),
+        "shrink" => svg_file!("arrows-in-simple-fill"),
+        "fullscreen" => svg_file!("corners-out-fill"),
+        "user-check" => svg_file!("user-check"),
+        "cloud" => svg_file!("cloud-duotone"),
+        _ => return None,
+    })
 }

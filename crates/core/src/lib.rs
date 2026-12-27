@@ -14,8 +14,8 @@ pub use clock::{
     ClockStyle, WindowBounds, WorkArea, DEFAULT_HORIZONTAL_MARGIN,
 };
 pub use settings::{
-    parse_hex_color, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome, Mode,
-    Settings, ThemePreset, TimerSettings, UiSettings,
+    parse_hex_color, AlertSound, Appearance, Background, BackgroundKind, FontChoice, LoadOutcome,
+    Mode, Settings, TallyStyle, ThemePreset, TimerMode, TimerSettings, UiSettings,
 };
 pub use theme::{
     best_text_on, color_grid, contrast_ratio, role_of, shade, ColorRole, CustomTheme, Palette,

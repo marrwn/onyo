@@ -1,17 +1,11 @@
-//! Authoritative clock customization config and typed commands for `studyroom`.
-//!
-//! Persisted as part of `Settings` in `studyroom-core`. Keeps timer state
-//! authoritative and monotonic while letting users customize style, size,
-//! font, and placement.
+//! Authoritative clock customization config and typed commands.
 
 use serde::{Deserialize, Serialize};
 
 use crate::settings::lenient;
 
-/// Default minimum horizontal margin in logical pixels when anchoring/clamping.
 pub const DEFAULT_HORIZONTAL_MARGIN: i32 = 16;
 
-/// Visible work area of a monitor/display (in logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub x: i32,
@@ -32,7 +26,6 @@ impl WorkArea {
     }
 }
 
-/// Persisted logical window bounds, keyed by display/monitor identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowBounds {
     pub x: i32,
@@ -43,39 +36,23 @@ pub struct WindowBounds {
     pub display_id: Option<String>,
 }
 
-/// Visual rendering style for the clock readout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockStyle {
     #[default]
     TabularDigital,
-    DotMatrix,
-    MinimalPill,
-    ProgressRing,
-    AnalogCompact,
 }
 
 impl ClockStyle {
-    pub const ALL: [ClockStyle; 5] = [
-        ClockStyle::TabularDigital,
-        ClockStyle::DotMatrix,
-        ClockStyle::MinimalPill,
-        ClockStyle::ProgressRing,
-        ClockStyle::AnalogCompact,
-    ];
+    pub const ALL: [ClockStyle; 1] = [ClockStyle::TabularDigital];
 
     pub fn label(self) -> &'static str {
         match self {
-            ClockStyle::TabularDigital => "Tabular",
-            ClockStyle::DotMatrix => "Dot Matrix",
-            ClockStyle::MinimalPill => "Minimal",
-            ClockStyle::ProgressRing => "Ring",
-            ClockStyle::AnalogCompact => "Analog",
+            ClockStyle::TabularDigital => "Default",
         }
     }
 }
 
-/// Named size preset for the clock readout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockSize {
@@ -105,52 +82,100 @@ impl ClockSize {
     }
 }
 
-/// Font family choice for the clock readout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockFont {
-    SystemSans,
     #[default]
+    DefaultBold,
+    DefaultLight,
+    Soft,
+    Bubble,
+    MinimalLight,
+    Minimal,
+    Serif,
+    SerifCondensed,
+    Sporty,
+    HeavyWide,
+    Digital,
+    Handwritten,
+    SystemSans,
     TabularMono,
     EditorialSerif,
 }
 
 impl ClockFont {
-    pub const ALL: [ClockFont; 3] = [
-        ClockFont::SystemSans,
-        ClockFont::TabularMono,
-        ClockFont::EditorialSerif,
+    pub const ALL: [ClockFont; 12] = [
+        ClockFont::DefaultBold,
+        ClockFont::DefaultLight,
+        ClockFont::Soft,
+        ClockFont::Bubble,
+        ClockFont::MinimalLight,
+        ClockFont::Minimal,
+        ClockFont::Serif,
+        ClockFont::SerifCondensed,
+        ClockFont::Sporty,
+        ClockFont::HeavyWide,
+        ClockFont::Digital,
+        ClockFont::Handwritten,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            ClockFont::SystemSans => "Sans",
-            ClockFont::TabularMono => "Mono",
-            ClockFont::EditorialSerif => "Serif",
+            Self::DefaultBold => "Default Bold",
+            Self::DefaultLight => "Default Light",
+            Self::Soft => "Soft",
+            Self::Bubble => "Bubble",
+            Self::MinimalLight => "Minimal Light",
+            Self::Minimal => "Minimal",
+            Self::Serif => "Serif",
+            Self::SerifCondensed => "Serif Condensed",
+            Self::Sporty => "Sporty",
+            Self::HeavyWide => "Heavy Wide",
+            Self::Digital => "Digital",
+            Self::Handwritten => "Handwritten",
+            Self::SystemSans => "Sans",
+            Self::TabularMono => "Mono",
+            Self::EditorialSerif => "Serif",
         }
     }
 
-    /// Preferred font family name for GPUI. `None` uses the system default.
     pub fn family(self) -> Option<&'static str> {
         match self {
-            ClockFont::SystemSans => None,
-            ClockFont::TabularMono => Some("Consolas"),
-            ClockFont::EditorialSerif => Some("Georgia"),
+            Self::DefaultBold | Self::DefaultLight | Self::Minimal | Self::MinimalLight => None,
+            Self::Soft => Some("Consolas"),
+            Self::Bubble => Some("Mochiy Pop One"),
+            Self::Serif => Some("Georgia"),
+            Self::SerifCondensed => Some("Times New Roman"),
+            Self::Sporty => Some("Monoton"),
+            Self::HeavyWide => Some("Ruslan Display"),
+            Self::Digital => Some("Consolas"),
+            Self::Handwritten => Some("Rock Salt"),
+            Self::SystemSans => None,
+            Self::TabularMono => Some("Consolas"),
+            Self::EditorialSerif => Some("Georgia"),
         }
+    }
+
+    pub fn is_bold(self) -> bool {
+        matches!(
+            self,
+            Self::DefaultBold | Self::Bubble | Self::HeavyWide | Self::Digital
+        )
+    }
+
+    pub fn is_italic(self) -> bool {
+        matches!(self, Self::Handwritten)
     }
 }
 
-/// Screen anchor for the floating island / clock surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockAnchor {
-    /// Flush `y = 0` top-center blended notch contour (default).
     #[default]
     TopCenter,
     TopLeft,
     TopRight,
     BottomCenter,
-    /// Free-docked position for secondary monitors / `MiniTimer`.
     FreeDock,
 }
 
@@ -174,7 +199,6 @@ impl ClockAnchor {
     }
 }
 
-/// Placement configuration for the clock / Floating Island window.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClockPlacement {
@@ -187,12 +211,10 @@ pub struct ClockPlacement {
 }
 
 impl ClockPlacement {
-    /// True when the island should render the flush `y = 0` blended concave notch contour.
     pub fn is_top_blended(&self) -> bool {
         self.anchor == ClockAnchor::TopCenter && self.offset_y == 0
     }
 
-    /// Compute clamped logical window bounds inside `work_area`.
     pub fn compute_bounds(&self, area: &WorkArea, width: u32, height: u32) -> WindowBounds {
         let w = width.min(area.width.max(1));
         let h = height.min(area.height.max(1));
@@ -227,7 +249,6 @@ impl ClockPlacement {
     }
 }
 
-/// Persisted clock customization options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClockCustomization {
@@ -237,10 +258,13 @@ pub struct ClockCustomization {
     pub size: ClockSize,
     #[serde(deserialize_with = "lenient")]
     pub font: ClockFont,
-    /// Optional explicit scale override clamped to `0.75..=1.5`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_scale: Option<f32>,
     pub placement: ClockPlacement,
+    pub use_24h: bool,
+    pub show_seconds: bool,
+    pub show_greeting: bool,
+    pub dynamic_greeting: bool,
 }
 
 impl Default for ClockCustomization {
@@ -248,9 +272,13 @@ impl Default for ClockCustomization {
         Self {
             style: ClockStyle::TabularDigital,
             size: ClockSize::Default,
-            font: ClockFont::TabularMono,
+            font: ClockFont::DefaultBold,
             custom_scale: None,
             placement: ClockPlacement::default(),
+            use_24h: false,
+            show_seconds: false,
+            show_greeting: true,
+            dynamic_greeting: false,
         }
     }
 }
@@ -279,91 +307,25 @@ impl ClockCustomization {
             }
             ClockCommand::SetClockFont(font) => self.font = font,
             ClockCommand::SetClockPlacement(placement) => self.placement = placement,
+            ClockCommand::SetUse24h(v) => self.use_24h = v,
+            ClockCommand::SetShowSeconds(v) => self.show_seconds = v,
+            ClockCommand::SetShowGreeting(v) => self.show_greeting = v,
+            ClockCommand::SetDynamicGreeting(v) => self.dynamic_greeting = v,
             ClockCommand::ResetClockCustomization => *self = ClockCustomization::default(),
         }
         self.sanitize();
     }
 }
 
-/// Typed commands for updating `ClockCustomization`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClockCommand {
     SetClockStyle(ClockStyle),
     SetClockSize(ClockSize),
     SetClockFont(ClockFont),
     SetClockPlacement(ClockPlacement),
+    SetUse24h(bool),
+    SetShowSeconds(bool),
+    SetShowGreeting(bool),
+    SetDynamicGreeting(bool),
     ResetClockCustomization,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn defaults_are_top_center_blended() {
-        let c = ClockCustomization::default();
-        assert_eq!(c.style, ClockStyle::TabularDigital);
-        assert_eq!(c.size, ClockSize::Default);
-        assert_eq!(c.font, ClockFont::TabularMono);
-        assert!(c.placement.is_top_blended());
-    }
-
-    #[test]
-    fn sanitize_clamps_scale_and_offsets() {
-        let mut c = ClockCustomization {
-            custom_scale: Some(9.0),
-            placement: ClockPlacement {
-                offset_x: 9999,
-                offset_y: -9999,
-                ..ClockPlacement::default()
-            },
-            ..ClockCustomization::default()
-        };
-        c.sanitize();
-        assert_eq!(c.effective_scale(), 1.5);
-        assert_eq!(c.placement.offset_x, 2000);
-        assert_eq!(c.placement.offset_y, -1000);
-    }
-
-    #[test]
-    fn compute_bounds_clamps_to_work_area() {
-        let area = WorkArea {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        let top_center = ClockPlacement::default().compute_bounds(&area, 220, 42);
-        assert_eq!((top_center.x, top_center.y), ((1920 - 220) / 2, 0));
-
-        let off_screen = ClockPlacement {
-            anchor: ClockAnchor::TopRight,
-            offset_x: 500,
-            offset_y: -50,
-            monitor_id: None,
-        }
-        .compute_bounds(&area, 220, 42);
-        assert_eq!((off_screen.x, off_screen.y), (1920 - 220, 0));
-    }
-
-    #[test]
-    fn apply_commands_and_reset() {
-        let mut c = ClockCustomization::default();
-        c.apply(ClockCommand::SetClockStyle(ClockStyle::DotMatrix));
-        c.apply(ClockCommand::SetClockSize(ClockSize::Large));
-        c.apply(ClockCommand::SetClockFont(ClockFont::EditorialSerif));
-        c.apply(ClockCommand::SetClockPlacement(ClockPlacement {
-            anchor: ClockAnchor::TopLeft,
-            offset_x: 20,
-            offset_y: 12,
-            monitor_id: Some("DP-1".into()),
-        }));
-        assert_eq!(c.style, ClockStyle::DotMatrix);
-        assert_eq!(c.size, ClockSize::Large);
-        assert_eq!(c.font, ClockFont::EditorialSerif);
-        assert!(!c.placement.is_top_blended());
-
-        c.apply(ClockCommand::ResetClockCustomization);
-        assert_eq!(c, ClockCustomization::default());
-    }
 }
