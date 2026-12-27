@@ -28,7 +28,7 @@ impl SettingsPage {
         let show = switch("music-visible", visible, p).on_click(cx.listener(|this, _, _, cx| {
             this.settings.update(cx, |m, cx| m.toggle_music_card(cx));
         }));
-        let mut sizes = div().flex().gap_1();
+        let mut sizes = h_flex().gap_1();
         for (i, label) in ["Small", "Medium", "Large"].into_iter().enumerate() {
             sizes = sizes.child(chip(("music-size", i), label, size == i, p).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -48,22 +48,19 @@ impl SettingsPage {
         let glow = switch("lyrics-glow", glow_on, p).on_click(cx.listener(|this, _, _, cx| {
             this.settings.update(cx, |m, cx| m.toggle_glow(cx));
         }));
-        let mut providers = div().flex().flex_col().gap_1().p_2();
+        let mut providers = v_flex().gap_1().p_2();
         let names = std::iter::once("Auto").chain(crate::features::music::lyrics::PROVIDERS);
         for (i, name) in names.enumerate() {
-            // What this provider has for the song that is playing.
             let badge = i.checked_sub(1).and_then(|n| found.get(n)).map(|&kind| {
-                div()
+                Label::new(kind)
                     .px_3()
                     .rounded_full()
                     .bg(rgba(0x80808040))
                     .text_size(px(12.))
-                    .child(kind)
             });
             providers = providers.child(
-                div()
+                h_flex()
                     .id(("provider", i))
-                    .flex()
                     .justify_between()
                     .items_center()
                     .px_3()
@@ -72,7 +69,7 @@ impl SettingsPage {
                     .cursor_pointer()
                     .bg(rgba(if chosen == i { 0x80808030 } else { 0x00000000 }))
                     .hover(|s| s.bg(rgba(0x80808040)))
-                    .child(name)
+                    .child(Label::new(name))
                     .children(badge)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings

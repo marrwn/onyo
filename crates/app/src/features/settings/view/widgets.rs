@@ -1,82 +1,29 @@
 use super::*;
 
 pub(super) fn column() -> Div {
-    div().flex().flex_col().gap_3()
+    v_flex().gap_3()
 }
 
-pub(super) fn heading(text: &'static str, p: Palette) -> Div {
-    div().mt_2().text_color(rgb(p.muted_text)).child(text)
-}
-
-pub(super) fn dot(color: u32) -> Div {
-    div().size(px(14.)).rounded_full().bg(rgb(color))
-}
-
-pub(super) fn theme_card(
-    id: impl Into<ElementId>,
-    name: &str,
-    look: Palette,
-    selected: bool,
-    highlight: u32,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .gap_2()
-        .w(px(150.))
-        .p_3()
-        .rounded_lg()
-        .border_2()
-        .border_color(rgb(if selected {
-            highlight
-        } else {
-            look.panel_border
-        }))
-        .bg(rgb(look.surface))
-        .text_color(rgb(look.text))
-        .cursor_pointer()
-        .child(name.to_string())
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(dot(look.accent))
-                .child(dot(look.muted_text))
-                .child(dot(look.window_bg)),
-        )
-}
-
-/// A heading above a grid of cards.
 pub(super) fn titled(title: &'static str, grid: Div) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .pt_3()
-        .child(div().px_3().child(title))
-        .child(grid)
+    v_flex().pt_3().child(Label::new(title).px_3()).child(grid)
 }
 
-/// A clickable preview with its name under it.
 pub(super) fn card(
     id: impl Into<ElementId>,
-    preview: Div,
+    preview: impl IntoElement,
     label: &str,
     selected: bool,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
+    v_flex()
         .id(id)
-        .flex()
-        .flex_col()
         .items_center()
         .gap_1()
         .w(px(112.))
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
         .child(
-            div()
-                .flex()
+            h_flex()
                 .items_center()
                 .justify_center()
                 .w_full()
@@ -93,21 +40,16 @@ pub(super) fn card(
                 .child(preview),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .text_size(px(12.))
-                .text_color(rgb(if selected { p.text } else { p.muted_text }))
-                .child(label.to_string()),
+            h_flex().w_full().justify_center().child(
+                Label::new(label.to_string())
+                    .text_size(px(12.))
+                    .text_color(rgb(if selected { p.text } else { p.muted_text })),
+            ),
         )
 }
 
-/// A titled card whose rows are separated by thin lines.
 pub(super) fn group(title: &'static str, rows: Vec<Div>) -> Div {
-    let mut card = div()
-        .flex()
-        .flex_col()
+    let mut card = v_flex()
         .rounded_xl()
         .border_1()
         .border_color(rgba(0x80808033))
@@ -119,24 +61,20 @@ pub(super) fn group(title: &'static str, rows: Vec<Div>) -> Div {
             row.border_t_1().border_color(rgba(0x80808033))
         });
     }
-    div()
-        .flex()
-        .flex_col()
+    v_flex()
         .flex_none()
         .gap_3()
-        .child(div().font_weight(FontWeight::BOLD).child(title))
+        .child(Label::new(title).font_weight(FontWeight::BOLD))
         .child(card)
 }
 
-/// Title and description on the left, the control on the right.
 pub(super) fn row(
     p: Palette,
     title: &'static str,
     about: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
-    div()
-        .flex()
+    h_flex()
         .items_center()
         .flex_wrap()
         .justify_between()
@@ -144,27 +82,23 @@ pub(super) fn row(
         .px_5()
         .py_4()
         .child(
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .flex_1()
                 .min_w(px(200.))
                 .gap_1()
-                .child(title)
-                .child(div().text_color(rgb(p.muted_text)).child(about.into())),
+                .child(Label::new(title))
+                .child(Label::new(about).text_color(rgb(p.muted_text))),
         )
-        .child(div().flex_none().max_w_full().child(control))
+        .child(h_flex().flex_none().max_w_full().child(control))
 }
 
-/// An on/off switch. Attach `.on_click(...)` at the call site.
 pub(super) fn switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
     let knob = div()
         .size(px(18.))
         .rounded_full()
         .bg(rgb(if on { p.surface } else { p.text }));
-    let track = div()
+    let track = h_flex()
         .id(id)
-        .flex()
         .items_center()
         .w(px(40.))
         .h(px(22.))
@@ -180,7 +114,6 @@ pub(super) fn switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
     }
 }
 
-/// A quiet button: outlined when `selected`, plain otherwise.
 pub(super) fn signed_stepper(
     cx: &mut Context<SettingsPage>,
     p: Palette,
@@ -201,37 +134,24 @@ pub(super) fn signed_stepper(
             *v = v.saturating_add(step);
         });
     }));
-    div()
-        .flex()
+    h_flex()
         .items_center()
         .gap_1()
         .child(minus)
         .child(
-            div()
+            h_flex()
                 .w(px(40.))
-                .flex()
                 .justify_center()
-                .child(value.to_string()),
+                .child(Label::new(value.to_string())),
         )
         .child(plus)
 }
 
-pub(super) fn chip(
-    id: impl Into<ElementId>,
-    label: &str,
-    selected: bool,
-    p: Palette,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgba(if selected { 0x80808066 } else { 0x00000000 }))
-        .bg(rgba(if selected { 0x80808030 } else { 0x00000000 }))
-        .text_color(rgb(if selected { p.text } else { p.muted_text }))
-        .cursor_pointer()
-        .hover(|style| style.bg(rgba(0x80808040)))
-        .child(label.to_string())
+pub(super) fn chip(id: impl Into<ElementId>, label: &str, selected: bool, _p: Palette) -> Button {
+    let b = Button::new(id).label(label);
+    if selected {
+        b.primary()
+    } else {
+        b.outline()
+    }
 }

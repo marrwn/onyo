@@ -1,8 +1,90 @@
 use super::*;
 
+struct GradientPreset {
+    id: &'static str,
+    name: &'static str,
+    #[allow(dead_code)]
+    category: &'static str,
+    from: u32,
+    to: u32,
+}
+
+const GRADIENTS: &[GradientPreset] = &[
+    GradientPreset {
+        id: "thermal",
+        name: "Thermal",
+        category: "Gradients",
+        from: 0xf97316,
+        to: 0xa855f7,
+    },
+    GradientPreset {
+        id: "cotton",
+        name: "Cotton",
+        category: "Gradients",
+        from: 0xf9a8d4,
+        to: 0xa5b4fc,
+    },
+    GradientPreset {
+        id: "autumn",
+        name: "Autumn",
+        category: "Gradients",
+        from: 0xf59e0b,
+        to: 0x7c2d12,
+    },
+    GradientPreset {
+        id: "mint",
+        name: "Mint",
+        category: "Gradients",
+        from: 0x6ee7b7,
+        to: 0x0ea5e9,
+    },
+    GradientPreset {
+        id: "sunset",
+        name: "Sunset",
+        category: "Gradients",
+        from: 0xfb7185,
+        to: 0xfbbf24,
+    },
+    GradientPreset {
+        id: "aurora",
+        name: "Aurora",
+        category: "Nature",
+        from: 0x34d399,
+        to: 0x6366f1,
+    },
+    GradientPreset {
+        id: "ocean",
+        name: "Ocean",
+        category: "Nature",
+        from: 0x0ea5e9,
+        to: 0x1e3a8a,
+    },
+    GradientPreset {
+        id: "forest",
+        name: "Forest",
+        category: "Nature",
+        from: 0x166534,
+        to: 0x4ade80,
+    },
+    GradientPreset {
+        id: "neon",
+        name: "Neon",
+        category: "Urban",
+        from: 0xf0abfc,
+        to: 0x22d3ee,
+    },
+    GradientPreset {
+        id: "dust",
+        name: "Dust",
+        category: "Abstract",
+        from: 0xd6d3d1,
+        to: 0x57534e,
+    },
+];
+
 impl SettingsPage {
     pub(super) fn look(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
-        let mut modes = div().flex().gap_1();
+        let mut modes = h_flex().gap_1();
         for (i, (label, mode)) in [
             ("Light", Mode::Light),
             ("Dark", Mode::Dark),
@@ -57,9 +139,7 @@ impl SettingsPage {
         ));
         let size = self.stepper(cx, p, "size", s.ui.font_size, 1, |s| &mut s.ui.font_size);
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_6()
             .child(group(
                 "Appearance",
@@ -89,161 +169,6 @@ impl SettingsPage {
             ))
     }
 
-    pub(super) fn appearance(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
-        let a = &s.appearance;
-
-        let mut presets = div().flex().flex_wrap().gap_3();
-        for (i, preset) in ThemePreset::ALL.into_iter().enumerate() {
-            let selected = a.active_custom.is_none() && a.theme == preset;
-            presets = presets.child(
-                theme_card(
-                    ("preset", i),
-                    preset.label(),
-                    preset.palette(),
-                    selected,
-                    p.accent,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.confirm_delete = false;
-                    this.edit(cx, |s| {
-                        s.appearance.select_preset(preset);
-                        s.ui.wallpaper_colors = false;
-                        s.ui.mode = mode_of(preset.palette());
-                    });
-                })),
-            );
-        }
-
-        let mut mine = div().flex().flex_wrap().gap_3();
-        for theme in &a.custom_themes {
-            let id = theme.id;
-            let mode = mode_of(theme.palette());
-            let selected = a.active_custom == Some(id);
-            mine = mine.child(
-                theme_card(
-                    ("custom", id as usize),
-                    &theme.name,
-                    theme.palette(),
-                    selected,
-                    p.accent,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.confirm_delete = false;
-                    this.edit(cx, |s| {
-                        s.appearance.select_custom(id);
-                        s.ui.wallpaper_colors = false;
-                        s.ui.mode = mode;
-                    });
-                })),
-            );
-        }
-
-        let fork =
-            chip("fork", "Fork current theme", false, p).on_click(cx.listener(|this, _, _, cx| {
-                this.confirm_delete = false;
-                this.edit(cx, |s| {
-                    s.appearance.fork_current();
-                });
-            }));
-
-        let mut body = column()
-            .child(heading("Themes", p))
-            .child(presets)
-            .child(heading("My themes", p))
-            .child(mine)
-            .child(div().flex().child(fork));
-
-        if a.active_custom.is_none() {
-            return body.child(heading(
-                "Presets are fixed. Fork one to change its colors.",
-                p,
-            ));
-        }
-
-        let mut roles = div().flex().flex_wrap().gap_2();
-        for (i, role) in ColorRole::ALL.into_iter().enumerate() {
-            roles = roles.child(
-                chip(("role", i), role.label(), self.role == role, p).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.role = role;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-
-        let role = self.role;
-        let current = role_of(p, role);
-        let adjust = |cx: &mut Context<Self>, id: &'static str, label: &str, percent: i32| {
-            chip(id, label, false, p).on_click(cx.listener(move |this, _, _, cx| {
-                this.edit(cx, |s| s.appearance.shade_color(role, percent));
-            }))
-        };
-
-        let mut grid = div().flex().flex_col().gap_1();
-        for (r, row) in color_grid().into_iter().enumerate() {
-            let mut line = div().flex().gap_1();
-            for (c, color) in row.into_iter().enumerate() {
-                line = line.child(
-                    div()
-                        .id(("swatch", r * 100 + c))
-                        .size(px(22.))
-                        .rounded_md()
-                        .bg(rgb(color))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit(cx, |s| s.appearance.set_color(role, color));
-                        })),
-                );
-            }
-            grid = grid.child(line);
-        }
-
-        let delete_label = if self.confirm_delete {
-            "Click again to delete"
-        } else {
-            "Delete this theme"
-        };
-
-        body = body
-            .child(heading("Edit colors", p))
-            .child(roles)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(p.text))
-                            .bg(rgb(current)),
-                    )
-                    .child(format!("#{current:06x}"))
-                    .child(adjust(cx, "darker", "Darker", -8))
-                    .child(adjust(cx, "lighter", "Lighter", 8)),
-            )
-            .child(grid);
-
-        if contrast_ratio(p.text, p.surface) < 4.5 {
-            body = body.child("Heads up: the text color is hard to read on the panel color.");
-        }
-
-        body.child(div().flex().child(
-            chip("delete", delete_label, self.confirm_delete, p).on_click(cx.listener(
-                |this, _, _, cx| {
-                    if this.confirm_delete {
-                        this.edit(cx, |s| s.appearance.delete_active());
-                    }
-                    this.confirm_delete = !this.confirm_delete;
-                    cx.notify();
-                },
-            )),
-        ))
-    }
-
     pub(super) fn choose_image(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let Some(file) = rfd::AsyncFileDialog::new()
@@ -251,7 +176,7 @@ impl SettingsPage {
                 .pick_file()
                 .await
             else {
-                return; // cancelled
+                return;
             };
             let imported = wallpaper::import(file.path());
             this.update(cx, |page, cx| {
@@ -292,18 +217,77 @@ impl SettingsPage {
         }));
         let dim = self.stepper(cx, p, "dim", bg.dim, 5, |s| &mut s.background.dim);
         let blur = self.stepper(cx, p, "blur", bg.blur, 4, |s| &mut s.background.blur);
-        group(
-            "Wallpaper",
-            vec![
-                row(
-                    p,
-                    "Image",
-                    status,
-                    div().flex().gap_2().child(choose).child(remove),
-                ),
-                row(p, "Dim", "Higher is easier to read.", dim),
-                row(p, "Blur", "Softens the picture.", blur),
-            ],
-        )
+
+        let mut library = h_flex().flex_wrap().gap_3();
+        for preset in GRADIENTS {
+            let selected = bg.kind == BackgroundKind::Gradient
+                && bg.gradient_from.as_deref() == Some(&format!("#{:06x}", preset.from))
+                && bg.gradient_to.as_deref() == Some(&format!("#{:06x}", preset.to));
+            let from_hex = format!("#{:06x}", preset.from);
+            let to_hex = format!("#{:06x}", preset.to);
+
+            let mut preview = h_flex().w_full().h(px(64.)).rounded_lg().overflow_hidden();
+            for i in 0..20 {
+                let t = i as f32 / 19.0;
+                let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u32;
+                let r = lerp((preset.from >> 16) as u8, (preset.to >> 16) as u8);
+                let g = lerp(
+                    ((preset.from >> 8) & 0xff) as u8,
+                    ((preset.to >> 8) & 0xff) as u8,
+                );
+                let b = lerp((preset.from & 0xff) as u8, (preset.to & 0xff) as u8);
+                preview = preview.child(div().flex_1().h_full().bg(rgb((r << 16) | (g << 8) | b)));
+            }
+
+            let from_clone = from_hex.clone();
+            let to_clone = to_hex.clone();
+            let card = v_flex()
+                .id(preset.id)
+                .gap_2()
+                .w(px(150.))
+                .p_2()
+                .rounded_lg()
+                .border_2()
+                .border_color(if selected {
+                    rgb(p.text)
+                } else {
+                    rgba(0x00000000)
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let from_hex = from_clone.clone();
+                    let to_hex = to_clone.clone();
+                    this.edit(cx, move |s| {
+                        s.background.kind = BackgroundKind::Gradient;
+                        s.background.gradient_from = Some(from_hex);
+                        s.background.gradient_to = Some(to_hex);
+                        s.background.image_path = None;
+                    });
+                }))
+                .child(preview)
+                .child(
+                    Label::new(preset.name)
+                        .text_size(px(12.))
+                        .text_color(rgb(if selected { p.text } else { p.muted_text })),
+                );
+            library = library.child(card);
+        }
+
+        v_flex()
+            .gap_6()
+            .child(group(
+                "Wallpaper",
+                vec![
+                    row(
+                        p,
+                        "Image",
+                        status,
+                        h_flex().gap_2().child(choose).child(remove),
+                    ),
+                    row(p, "Dim", "Higher is easier to read.", dim),
+                    row(p, "Blur", "Softens the picture.", blur),
+                ],
+            ))
+            .child(group("Theme library", vec![h_flex().p_4().child(library)]))
     }
 }

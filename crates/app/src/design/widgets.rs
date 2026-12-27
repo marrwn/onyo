@@ -1,22 +1,7 @@
 //! Small widgets used by more than one feature.
 use gpui_kit::*;
-use studyroom_core::Palette;
 
 use crate::shared::backend::{avatar_path, Person};
-
-pub(crate) fn button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(p.panel_border))
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.7))
-        .child(label.to_string())
-}
 
 pub(crate) fn avatar(person: &Person, size: f32) -> AnyElement {
     let file = person

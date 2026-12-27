@@ -18,7 +18,6 @@ use sha2::{Digest, Sha256};
 use studyroom_core::stats::compute;
 use studyroom_core::Palette;
 
-use crate::design::icons::icon;
 use crate::design::widgets::avatar;
 use crate::features::timer::view::TimerView;
 use crate::services::history::{day_number, History};
@@ -381,18 +380,6 @@ fn stat_card(label: &'static str, value: String, p: Palette) -> Div {
                 .font_weight(FontWeight::BOLD),
         )
         .child(Label::new(label).text_color(rgb(p.muted_text)))
-}
-
-fn stat_chip(icon_name: &str, text: String, p: Palette) -> Div {
-    h_flex()
-        .items_center()
-        .gap_1()
-        .child(icon(icon_name, 16., rgb(p.muted_text)))
-        .child(
-            Label::new(text)
-                .text_size(px(12.))
-                .text_color(rgb(p.muted_text)),
-        )
 }
 
 fn person_row(person: &Person, note: &str) -> Div {

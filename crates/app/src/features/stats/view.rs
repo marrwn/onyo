@@ -470,7 +470,7 @@ impl Render for StatsPage {
                     1 => Tab::Patterns,
                     _ => Tab::Sky,
                 };
-                entity.update(cx, |this, cx| {
+                let _ = entity.update(cx, |this, cx| {
                     this.tab = tab;
                     cx.notify();
                 });

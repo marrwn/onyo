@@ -5,7 +5,6 @@ impl TimerView {
         self.room.as_ref().and_then(|r| r.guest)
     }
 
-    /// The host's timer, as sent to the room.
     pub fn share(&self, cx: &App) -> serde_json::Value {
         let phase = match self.timer.phase() {
             Phase::Focus => "focus",
@@ -22,11 +21,9 @@ impl TimerView {
     }
 
     pub fn set_room(&mut self, room: Option<Scene>, cx: &mut Context<Self>) {
-        // Joining someone else's room pauses my own timer.
         if room.as_ref().is_some_and(|r| r.guest.is_some()) && self.timer.is_running() {
             self.timer.toggle(self.now());
         }
-        // The host left and the room is now mine: carry the clock over.
         if let Some(guest) = self.guest() {
             if room.as_ref().is_some_and(|r| r.guest.is_none()) {
                 self.take_over(guest);
@@ -45,33 +42,31 @@ impl TimerView {
         self.timer.set_phase_with_total(guest.phase, guest.total);
         let gone = self.timer.remaining(now).saturating_sub(guest.left());
         if guest.running || !gone.is_zero() {
-            // Started in the past, so the same time is left.
             self.timer.start(now.saturating_sub(gone));
             if !guest.running {
                 self.timer.toggle(now);
             }
         }
-        // My timer now records this session, so don't count it twice.
         self.earned = Duration::ZERO;
     }
 
-    /// Count a guest's focus time, so it lands in their own stats.
     pub(super) fn tick_guest(&mut self, guest: Guest, cx: &mut Context<Self>) {
         let step = self.ticked.elapsed();
         self.ticked = Instant::now();
         let left = guest.left();
-        // A new phase or a reset ends the session collected so far.
         let restarted = left > self.guest_left + Duration::from_secs(10);
         let finished = left.is_zero() && !self.guest_left.is_zero();
         if guest.phase != Phase::Focus || restarted || finished {
             let done = self.guest_left < Duration::from_secs(10);
             self.save_earned(done);
-            if finished && self.settings.read(cx).settings.timer.chime {
-                chime::play();
+            if finished {
+                let t = &self.settings.read(cx).settings.timer;
+                if t.chime {
+                    chime::play_sound(t.alert_sound, t.volume);
+                }
             }
         }
         if guest.phase == Phase::Focus && guest.running && !left.is_zero() {
-            // Capped, so a sleeping computer doesn't count as focus.
             self.earned += step.min(Duration::from_secs(1));
         }
         self.guest_left = left;
@@ -80,7 +75,6 @@ impl TimerView {
         }
     }
 
-    /// Everyone's pictures, in the corner chosen on the Rooms page.
     pub(super) fn crowd(&self) -> Option<Div> {
         let room = self.room.as_ref()?;
         let mut row = h_flex().absolute().gap_2();
