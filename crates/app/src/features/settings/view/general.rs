@@ -22,69 +22,23 @@ impl SettingsPage {
     }
 
     pub(super) fn general(&self, cx: &mut Context<Self>, p: Palette, s: &Settings) -> Div {
-        let picture = match &s.ui.avatar {
-            Some(path) => img(PathBuf::from(path))
-                .size(px(50.))
-                .rounded_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            // Without a picture: the first letter of the name.
-            None => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(50.))
-                .rounded_full()
-                .bg(rgb(p.accent))
-                .text_color(rgb(p.on_accent()))
-                .child(
-                    s.ui.name
-                        .chars()
-                        .next()
-                        .map_or("?".into(), |c| c.to_uppercase().to_string()),
-                )
-                .into_any_element(),
-        };
+        let mut avatar = Avatar::new().with_size(px(50.)).rounded(px(25.));
+        if let Some(path) = &s.ui.avatar {
+            avatar = avatar.src(PathBuf::from(path));
+        } else {
+            let initial =
+                s.ui.name
+                    .chars()
+                    .next()
+                    .map_or("?".to_string(), |c| c.to_uppercase().to_string());
+            avatar = avatar.name(initial);
+        }
+
         let upload = chip("upload", "Choose Picture...", true, p)
             .on_click(cx.listener(|this, _, _, cx| this.choose_avatar(cx)));
         let remove = chip("remove-avatar", "Remove", false, p)
             .on_click(cx.listener(|this, _, _, cx| this.edit(cx, |s| s.ui.avatar = None)));
-        let name = if s.ui.name.is_empty() {
-            "Your name"
-        } else {
-            &s.ui.name
-        };
-        let field = div()
-            .id("name")
-            .track_focus(&self.name_focus)
-            .w(px(250.))
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgba(0x80808055))
-            .bg(rgba(0x80808018))
-            .focus(|style| style.border_color(rgb(p.accent)))
-            .child(name.to_string())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if key.modifiers.control || key.modifiers.platform {
-                    return;
-                }
-                if key.key == "backspace" {
-                    this.edit(cx, |s| {
-                        s.ui.name.pop();
-                    });
-                } else if let Some(text) = key.key_char.clone() {
-                    if text.chars().all(|c| !c.is_control()) {
-                        this.edit(cx, |s| {
-                            if s.ui.name.chars().count() < 32 {
-                                s.ui.name.push_str(&text);
-                            }
-                        });
-                    }
-                }
-            }));
+
         group(
             "Profile",
             vec![
@@ -92,15 +46,19 @@ impl SettingsPage {
                     p,
                     "Picture",
                     "Without one, the first letter of your name.",
-                    div()
-                        .flex()
+                    h_flex()
                         .items_center()
                         .gap_3()
-                        .child(picture)
+                        .child(avatar)
                         .child(upload)
                         .child(remove),
                 ),
-                row(p, "Name", "How friends will see you in rooms.", field),
+                row(
+                    p,
+                    "Name",
+                    "How friends will see you in rooms.",
+                    h_flex().w(px(250.)).child(Input::new(&self.name_input)),
+                ),
             ],
         )
     }

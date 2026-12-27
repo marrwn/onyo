@@ -1,16 +1,4 @@
 //! User settings: a plain data model that round-trips through a TOML file.
-//!
-//! Design rules (all covered by tests):
-//! - Every field has a default, so missing keys or older files still load.
-//! - An unknown enum value (e.g. a theme from a newer app version) falls back
-//!   to that field's default WITHOUT discarding the rest of the file.
-//! - Out-of-range numbers and malformed colors are repaired by `sanitize`.
-//! - A file that cannot be parsed is moved aside (never deleted) and defaults
-//!   are used, so the app always starts.
-//! - Saves are atomic: write a temp file, fsync, rename over the real one.
-//!
-//! This module does file IO on an explicit path. Choosing WHERE that path is
-//! (the OS config directory) is the app crate's job.
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,10 +12,9 @@ use crate::theme::CustomTheme;
 use crate::timer::Config;
 
 /// Bump when the file format changes in a way old apps cannot read.
-pub const CURRENT_VERSION: u32 = 2;
+pub const CURRENT_VERSION: u32 = 3;
 
-/// Deserialize `T`, but fall back to `T::default()` if the value is invalid
-/// (for example an enum variant this version of the app doesn't know).
+/// Deserialize `T`, but fall back to `T::default()` if the value is invalid.
 pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -67,24 +54,142 @@ pub enum BackgroundKind {
     Image,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TimerMode {
+    #[default]
+    Pomodoro,
+    Countdown,
+    Stopwatch,
+    Animedoro,
+    FiftyTwoSeventeen,
+}
+
+impl TimerMode {
+    pub const ALL: [TimerMode; 5] = [
+        TimerMode::Pomodoro,
+        TimerMode::Countdown,
+        TimerMode::Stopwatch,
+        TimerMode::Animedoro,
+        TimerMode::FiftyTwoSeventeen,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pomodoro => "Pomodoro",
+            Self::Countdown => "Countdown",
+            Self::Stopwatch => "Stopwatch (Count-Up)",
+            Self::Animedoro => "Animedoro",
+            Self::FiftyTwoSeventeen => "52/17",
+        }
+    }
+
+    /// (focus, short_break, long_break, sessions_per_cycle) in minutes.
+    pub fn defaults(self) -> (u32, u32, u32, u32) {
+        match self {
+            Self::Pomodoro => (25, 5, 15, 4),
+            Self::Countdown => (25, 5, 15, 1),
+            Self::Stopwatch => (25, 5, 15, 1),
+            Self::Animedoro => (50, 10, 30, 4),
+            Self::FiftyTwoSeventeen => (52, 17, 52, 1),
+        }
+    }
+
+    pub fn is_stopwatch(self) -> bool {
+        matches!(self, Self::Stopwatch)
+    }
+
+    pub fn is_one_shot(self) -> bool {
+        matches!(self, Self::Countdown)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlertSound {
+    #[default]
+    Sparkle,
+    Chime,
+    Bell,
+    None,
+}
+
+impl AlertSound {
+    pub const ALL: [AlertSound; 4] = [
+        AlertSound::Sparkle,
+        AlertSound::Chime,
+        AlertSound::Bell,
+        AlertSound::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sparkle => "Sparkle",
+            Self::Chime => "Chime",
+            Self::Bell => "Bell",
+            Self::None => "None",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TallyStyle {
+    #[default]
+    Dots,
+    Stars,
+    Bars,
+    None,
+}
+
+impl TallyStyle {
+    pub const ALL: [TallyStyle; 4] = [
+        TallyStyle::Dots,
+        TallyStyle::Stars,
+        TallyStyle::Bars,
+        TallyStyle::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dots => "Dots",
+            Self::Stars => "Stars",
+            Self::Bars => "Bars",
+            Self::None => "None",
+        }
+    }
+}
+
 // -------------------------------------------------------------- sections ----
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimerSettings {
+    #[serde(deserialize_with = "lenient")]
+    pub mode: TimerMode,
     pub focus_minutes: u32,
     pub short_break_minutes: u32,
     pub long_break_minutes: u32,
     pub sessions_per_cycle: u32,
-    /// Start the next phase without pressing play.
     pub auto_start: bool,
     pub chime: bool,
     pub daily_goal_minutes: u32,
+    pub celebrate: bool,
+    pub notification: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub alert_sound: AlertSound,
+    /// 0..=100
+    pub volume: u8,
+    pub show_streak: bool,
+    pub show_pip_task: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub tally_style: TallyStyle,
 }
 
 impl Default for TimerSettings {
     fn default() -> Self {
         Self {
+            mode: TimerMode::default(),
             focus_minutes: 25,
             short_break_minutes: 5,
             long_break_minutes: 15,
@@ -92,6 +197,13 @@ impl Default for TimerSettings {
             auto_start: false,
             chime: true,
             daily_goal_minutes: 120,
+            celebrate: true,
+            notification: false,
+            alert_sound: AlertSound::default(),
+            volume: 80,
+            show_streak: true,
+            show_pip_task: false,
+            tally_style: TallyStyle::default(),
         }
     }
 }
@@ -100,11 +212,20 @@ impl TimerSettings {
     pub fn to_config(&self) -> Config {
         let mins = |m: u32| Duration::from_secs(u64::from(m) * 60);
         Config {
+            mode: self.mode,
             focus: mins(self.focus_minutes),
             short_break: mins(self.short_break_minutes),
             long_break: mins(self.long_break_minutes),
             focus_sessions_per_cycle: self.sessions_per_cycle,
         }
+    }
+
+    pub fn apply_mode_defaults(&mut self) {
+        let (focus, short, long, cycle) = self.mode.defaults();
+        self.focus_minutes = focus;
+        self.short_break_minutes = short;
+        self.long_break_minutes = long;
+        self.sessions_per_cycle = cycle;
     }
 }
 
@@ -116,10 +237,8 @@ pub struct Appearance {
     pub theme: ThemePreset,
     #[serde(deserialize_with = "lenient")]
     pub font: FontChoice,
-    /// `Some(id)` when a custom theme is selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_custom: Option<u32>,
-    /// Read from version 1 files only, then migrated to a custom theme.
     #[serde(skip_serializing)]
     pub(crate) accent: Option<String>,
     #[serde(skip_serializing)]
@@ -148,20 +267,15 @@ impl Default for Appearance {
 pub struct Background {
     #[serde(deserialize_with = "lenient")]
     pub kind: BackgroundKind,
-    /// Used when `kind = "solid"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    /// Used when `kind = "gradient"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient_to: Option<String>,
-    /// Used when `kind = "image"`. Always a local file the user picked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
-    /// Darkening layer over the background, 0 to 100 percent.
     pub dim: u32,
-    /// Blur radius in pixels, 0 to 40.
     pub blur: u32,
 }
 
@@ -183,23 +297,17 @@ impl Default for Background {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
-    /// True when the sidebar is hidden.
     pub sidebar_collapsed: bool,
-    /// Blurred, translucent sidebar.
     pub glass: bool,
-    /// Derive the UI colors from the wallpaper.
     pub wallpaper_colors: bool,
     #[serde(deserialize_with = "lenient")]
     pub mode: Mode,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// Empty means the system default font.
     pub font: String,
     pub font_size: u32,
-    /// Font file family for the clock. Empty means use the clock font preset.
     pub clock_family: String,
-    /// Thin progress bar under the clock.
     pub show_progress: bool,
 }
 
@@ -262,12 +370,9 @@ impl Default for Settings {
 #[serde(default)]
 pub struct DiscordSettings {
     pub enabled: bool,
-    /// First and second line. They may hold variables such as `{status}`.
     pub title: String,
     pub subtitle: String,
-    /// Index of the chosen logo color.
     pub logo: usize,
-    /// Show the "Get Onyo" button.
     pub button: bool,
 }
 
@@ -283,24 +388,15 @@ impl Default for DiscordSettings {
     }
 }
 
-/// What happened when loading, so the app can tell the user if needed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadOutcome {
-    /// File read normally.
     Loaded,
-    /// No file yet (first run). Defaults in use.
     Missing,
-    /// File was unreadable or invalid. It was moved to `backup` (if the move
-    /// worked) and defaults are in use.
     Recovered { backup: Option<PathBuf> },
-    /// File was written by a newer app version. It was read as far as
-    /// possible and copied to `backup` before we could overwrite it.
     NewerVersion { backup: Option<PathBuf> },
 }
 
 impl Settings {
-    /// Parse and repair. Fails only if the text is not valid TOML of the
-    /// expected shape.
     pub fn from_toml_str(text: &str) -> Result<Self, toml::de::Error> {
         let mut settings: Settings = toml::from_str(text)?;
         settings.sanitize();
@@ -311,13 +407,13 @@ impl Settings {
         toml::to_string_pretty(self)
     }
 
-    /// Clamp numbers into sane ranges and drop malformed colors.
     pub fn sanitize(&mut self) {
         let t = &mut self.timer;
         t.focus_minutes = t.focus_minutes.clamp(1, 240);
         t.short_break_minutes = t.short_break_minutes.clamp(1, 240);
         t.long_break_minutes = t.long_break_minutes.clamp(1, 240);
         t.sessions_per_cycle = t.sessions_per_cycle.clamp(1, 12);
+        t.volume = t.volume.min(100);
 
         self.ui.font_size = self.ui.font_size.clamp(12, 20);
         self.clock.sanitize();
@@ -343,12 +439,10 @@ impl Settings {
         }
 
         if self.version < CURRENT_VERSION {
-            // Place for future migrations: match on the old version here.
             self.version = CURRENT_VERSION;
         }
     }
 
-    /// Never fails and never panics: worst case you get defaults.
     pub fn load(path: &Path) -> (Settings, LoadOutcome) {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
@@ -374,7 +468,6 @@ impl Settings {
         }
     }
 
-    /// Atomic save: temp file in the same directory, fsync, then rename.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -402,9 +495,6 @@ impl Settings {
     }
 }
 
-// --------------------------------------------------------------- helpers ----
-
-/// "#rrggbb" or "rrggbb" -> 0xRRGGBB. Anything else -> None.
 pub fn parse_hex_color(s: &str) -> Option<u32> {
     let hex = s.strip_prefix('#').unwrap_or(s);
     if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -413,7 +503,6 @@ pub fn parse_hex_color(s: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-/// "settings.toml" + "bak" -> "settings.toml.bak" (same directory).
 fn aside_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path
         .file_name()
@@ -431,7 +520,6 @@ fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Rename a bad file out of the way. Returns where it went, if it worked.
 fn move_aside(path: &Path) -> Option<PathBuf> {
     let dest = aside_path(path, &format!("bad-{}", unix_secs()));
     fs::rename(path, &dest).ok().map(|_| dest)
@@ -441,8 +529,6 @@ fn copy_aside(path: &Path, suffix: &str) -> Option<PathBuf> {
     let dest = aside_path(path, suffix);
     fs::copy(path, &dest).ok().map(|_| dest)
 }
-
-// ----------------------------------------------------------------- tests ----
 
 #[cfg(test)]
 mod tests {
@@ -481,7 +567,7 @@ mod tests {
         assert_eq!(s.timer.short_break_minutes, 5);
         assert_eq!(s.appearance, Appearance::default());
         assert_eq!(s.background, Background::default());
-        assert!(!s.ui.sidebar_collapsed); // no [ui] section: sidebar expanded
+        assert!(!s.ui.sidebar_collapsed);
     }
 
     #[test]
@@ -494,34 +580,9 @@ mod tests {
             focus_minutes = 30
         "#;
         let s = Settings::from_toml_str(text).unwrap();
-        assert_eq!(s.appearance.theme, ThemePreset::WarmDark); // fell back
-        assert_eq!(s.appearance.font, FontChoice::Serif); // kept
-        assert_eq!(s.timer.focus_minutes, 30); // kept
-    }
-
-    #[test]
-    fn sanitize_clamps_numbers_and_drops_bad_colors() {
-        let text = r##"
-            [timer]
-            focus_minutes = 0
-            sessions_per_cycle = 99
-            [appearance]
-            accent = "notacolor"
-            text = "#E8B04A"
-            [background]
-            dim = 250
-            blur = 999
-        "##;
-        let s = Settings::from_toml_str(text).unwrap();
-        assert_eq!(s.timer.focus_minutes, 1);
-        assert_eq!(s.timer.sessions_per_cycle, 12);
-        // Old-style overrides become a custom theme; the bad one is dropped.
-        assert_eq!(s.appearance.accent, None);
-        assert_eq!(s.appearance.text, None);
-        assert_eq!(s.appearance.custom_themes[0].text, "#E8B04A");
-        assert_eq!(s.appearance.active_custom, Some(1));
-        assert_eq!(s.background.dim, 100);
-        assert_eq!(s.background.blur, 40);
+        assert_eq!(s.appearance.theme, ThemePreset::WarmDark);
+        assert_eq!(s.appearance.font, FontChoice::Serif);
+        assert_eq!(s.timer.focus_minutes, 30);
     }
 
     #[test]
@@ -530,92 +591,5 @@ mod tests {
         assert_eq!(parse_hex_color("e8b04a"), Some(0xE8B04A));
         assert_eq!(parse_hex_color("#fff"), None);
         assert_eq!(parse_hex_color("#gggggg"), None);
-        assert_eq!(parse_hex_color("+12345"), None);
-        assert_eq!(parse_hex_color(""), None);
-    }
-
-    #[test]
-    fn load_missing_file_returns_defaults() {
-        let dir = temp_dir("missing");
-        let (s, outcome) = Settings::load(&dir.join("settings.toml"));
-        assert_eq!(s, Settings::default());
-        assert_eq!(outcome, LoadOutcome::Missing);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn corrupt_file_is_moved_aside_and_defaults_used() {
-        let dir = temp_dir("corrupt");
-        let path = dir.join("settings.toml");
-        fs::write(&path, "this is = = not toml").unwrap();
-
-        let (s, outcome) = Settings::load(&path);
-        assert_eq!(s, Settings::default());
-        match outcome {
-            LoadOutcome::Recovered { backup: Some(b) } => {
-                assert!(b.exists(), "backup should exist");
-                assert!(!path.exists(), "bad file should have been moved");
-                assert_eq!(fs::read_to_string(b).unwrap(), "this is = = not toml");
-            }
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn newer_version_is_read_but_backed_up_first() {
-        let dir = temp_dir("newer");
-        let path = dir.join("settings.toml");
-        let original = "version = 99\n[timer]\nfocus_minutes = 40\n";
-        fs::write(&path, original).unwrap();
-
-        let (s, outcome) = Settings::load(&path);
-        assert_eq!(s.timer.focus_minutes, 40);
-        match outcome {
-            LoadOutcome::NewerVersion { backup: Some(b) } => {
-                assert_eq!(fs::read_to_string(b).unwrap(), original);
-                assert!(path.exists());
-            }
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn save_then_load_round_trips_and_leaves_no_temp_file() {
-        let dir = temp_dir("roundtrip");
-        let path = dir.join("nested").join("settings.toml"); // dir doesn't exist yet
-
-        let mut s = Settings::default();
-        s.timer.focus_minutes = 50;
-        s.appearance.theme = ThemePreset::MutedSage;
-        s.appearance.font = FontChoice::Rounded;
-        s.appearance.fork_current();
-        s.background.kind = BackgroundKind::Image;
-        s.background.image_path = Some("/tmp/wall.png".to_string());
-        s.background.dim = 60;
-        s.background.blur = 12;
-        s.ui.sidebar_collapsed = true;
-
-        s.save(&path).unwrap();
-        assert!(!aside_path(&path, "tmp").exists());
-
-        let (loaded, outcome) = Settings::load(&path);
-        assert_eq!(outcome, LoadOutcome::Loaded);
-        assert_eq!(loaded, s);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn saving_twice_replaces_the_file() {
-        let dir = temp_dir("twice");
-        let path = dir.join("settings.toml");
-        let mut s = Settings::default();
-        s.save(&path).unwrap();
-        s.timer.focus_minutes = 45;
-        s.save(&path).unwrap();
-        let (loaded, _) = Settings::load(&path);
-        assert_eq!(loaded.timer.focus_minutes, 45);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

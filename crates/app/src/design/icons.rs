@@ -10,19 +10,3 @@ pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
         .flex_none()
         .text_color(color)
 }
-
-/// A circular icon button. Attach `.on_click(...)` at the call site.
-pub fn round_button(id: &'static str, name: &str, size: f32, bg: Rgba, fg: Rgba) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded_full()
-        .bg(bg)
-        .cursor_pointer()
-        .hover(|style| style.opacity(0.85))
-        .active(|style| style.opacity(0.6))
-        .child(icon(name, size * 0.42, fg))
-}

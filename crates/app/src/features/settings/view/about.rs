@@ -52,20 +52,20 @@ impl SettingsPage {
     }
 
     pub(super) fn changelog(&self, p: Palette) -> Div {
-        let mut body = div().flex().flex_col().gap_6();
+        let mut body = v_flex().gap_6();
         for entry in update::changelog() {
             let mut card = column()
                 .p_5()
                 .rounded_xl()
                 .border_1()
                 .border_color(rgba(0x80808033))
-                .child(div().font_weight(FontWeight::BOLD).child(entry.title));
+                .child(Label::new(entry.title).font_weight(FontWeight::BOLD));
             for line in entry.lines {
                 card = match line.strip_prefix("### ") {
                     Some(title) => {
-                        card.child(div().text_color(rgb(p.muted_text)).child(title.to_string()))
+                        card.child(Label::new(title.to_string()).text_color(rgb(p.muted_text)))
                     }
-                    None => card.child(div().child(line)),
+                    None => card.child(Label::new(line)),
                 };
             }
             body = body.child(card);
@@ -82,7 +82,7 @@ impl SettingsPage {
             UpdateState::Downloading => "Downloading...".into(),
             UpdateState::Failed(e) => e.clone(),
         };
-        let mut buttons = div().flex().gap_2().child(
+        let mut buttons = h_flex().gap_2().child(
             chip("check", "Check for updates", true, p)
                 .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
         );
@@ -98,15 +98,11 @@ impl SettingsPage {
         column()
             .gap_6()
             .child(
-                column()
+                v_flex()
                     .items_center()
                     .child(img("studyroom/logo.png").size(px(96.)))
-                    .child(div().text_size(px(24.)).child("Onyo"))
-                    .child(
-                        div()
-                            .text_color(rgb(p.muted_text))
-                            .child(format!("Version {VERSION}")),
-                    ),
+                    .child(Label::new("Onyo").text_size(px(24.)))
+                    .child(Label::new(format!("Version {VERSION}")).text_color(rgb(p.muted_text))),
             )
             .child(group(
                 "About",
@@ -116,7 +112,7 @@ impl SettingsPage {
                         p,
                         "Links",
                         "Project pages.",
-                        div().flex().gap_2().child(website).child(github),
+                        h_flex().gap_2().child(website).child(github),
                     ),
                 ],
             ))

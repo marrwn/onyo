@@ -5,6 +5,10 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::*;
 use serde_json::{json, Value};
 use studyroom_core::settings::DiscordSettings;
@@ -109,17 +113,65 @@ pub struct DiscordPage {
     worker: Sender<Value>,
     /// What was last sent, its running state, and when.
     sent: Option<(Value, bool, Instant)>,
-    title_focus: FocusHandle,
-    subtitle_focus: FocusHandle,
+    title_input: Entity<InputState>,
+    subtitle_input: Entity<InputState>,
 }
 
 impl DiscordPage {
     pub fn new(
         settings: Entity<SettingsModel>,
         timer: Entity<TimerView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+
+        let (title, subtitle) = {
+            let d = &settings.read(cx).settings.discord;
+            (d.title.clone(), d.subtitle.clone())
+        };
+
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Click and type"));
+        title_input.update(cx, |state, cx| state.set_value(title, window, cx));
+
+        let subtitle_input = cx.new(|cx| InputState::new(window, cx).placeholder("Click and type"));
+        subtitle_input.update(cx, |state, cx| state.set_value(subtitle, window, cx));
+
+        let page = Self {
+            settings,
+            timer,
+            worker: start_worker(),
+            sent: None,
+            title_input,
+            subtitle_input,
+        };
+
+        let title_input = page.title_input.clone();
+        cx.subscribe_in(&title_input, window, |this, input, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let raw = input.read(cx).value().to_string();
+                let value: String = raw.chars().take(100).collect();
+                if raw != value {
+                    input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+                }
+                this.change(cx, |d| d.title = value);
+            }
+        })
+        .detach();
+
+        let subtitle_input = page.subtitle_input.clone();
+        cx.subscribe_in(&subtitle_input, window, |this, input, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let raw = input.read(cx).value().to_string();
+                let value: String = raw.chars().take(100).collect();
+                if raw != value {
+                    input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+                }
+                this.change(cx, |d| d.subtitle = value);
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this
@@ -130,14 +182,8 @@ impl DiscordPage {
             }
         })
         .detach();
-        Self {
-            settings,
-            timer,
-            worker: start_worker(),
-            sent: None,
-            title_focus: cx.focus_handle(),
-            subtitle_focus: cx.focus_handle(),
-        }
+
+        page
     }
 
     fn prefs<'a>(&self, cx: &'a App) -> &'a DiscordSettings {
@@ -246,95 +292,54 @@ impl DiscordPage {
         cx.notify();
     }
 
-    fn template_box(&self, title: bool, p: studyroom_core::Palette, cx: &mut Context<Self>) -> Div {
-        let prefs = self.prefs(cx);
-        let (label, text, focus) = if title {
-            ("Title", prefs.title.clone(), &self.title_focus)
+    fn append_variable(
+        &mut self,
+        title: bool,
+        variable: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = if title {
+            self.title_input.clone()
         } else {
-            ("Second line", prefs.subtitle.clone(), &self.subtitle_focus)
+            self.subtitle_input.clone()
         };
-        let mut chips = div().flex().flex_wrap().gap_1();
+        let current = input.read(cx).value().to_string();
+        if current.chars().count() + variable.chars().count() > 100 {
+            return;
+        }
+        let next = format!("{current}{variable}");
+        input.update(cx, |state, cx| state.set_value(next, window, cx));
+    }
+
+    fn template_box(&self, title: bool, cx: &mut Context<Self>) -> Div {
+        let label = if title { "Title" } else { "Second line" };
+        let mut chips = h_flex().flex_wrap().gap_1();
         for (i, variable) in VARIABLES.into_iter().enumerate() {
             let id = (if title { "title-var" } else { "sub-var" }, i);
-            chips = chips.child(chip(id, variable, false, p).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.change(cx, |d| field(d, title).push_str(variable));
-                },
-            )));
-        }
-        let id = if title { "title-box" } else { "sub-box" };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(label)
-            .child(
-                div()
-                    .id(id)
-                    .track_focus(focus)
-                    .focus(|s| s.border_color(rgb(p.accent)))
-                    .w_full()
-                    .max_w(px(460.))
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(p.panel_border))
-                    .cursor_text()
-                    .child(if text.is_empty() {
-                        "Click and type".to_string()
-                    } else {
-                        text.clone()
-                    })
-                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "backspace" {
-                            this.change(cx, |d| {
-                                field(d, title).pop();
-                            });
-                        } else if let Some(typed) = &e.keystroke.key_char {
-                            if !typed.chars().any(char::is_control) {
-                                this.change(cx, |d| {
-                                    let value = field(d, title);
-                                    if value.chars().count() < 100 {
-                                        value.push_str(typed);
-                                    }
-                                });
-                            }
-                        }
+            chips = chips.child(
+                Button::new(id)
+                    .label(variable)
+                    .small()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.append_variable(title, variable, window, cx);
                     })),
+            );
+        }
+        let input = if title {
+            &self.title_input
+        } else {
+            &self.subtitle_input
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                Label::new(label)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD),
             )
+            .child(h_flex().w_full().max_w(px(460.)).child(Input::new(input)))
             .child(chips)
-    }
-}
-
-fn field(d: &mut DiscordSettings, title: bool) -> &mut String {
-    if title {
-        &mut d.title
-    } else {
-        &mut d.subtitle
-    }
-}
-
-fn chip(
-    id: impl Into<ElementId>,
-    label: &str,
-    selected: bool,
-    p: studyroom_core::Palette,
-) -> Stateful<Div> {
-    let chip = div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(if selected { p.text } else { p.panel_border }))
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.7))
-        .child(label.to_string());
-    if selected {
-        chip.bg(rgba(0x80808044))
-    } else {
-        chip
     }
 }
 
@@ -344,18 +349,17 @@ impl Render for DiscordPage {
         let prefs = self.prefs(cx);
         let (enabled, logo, button) = (prefs.enabled, prefs.logo, prefs.button);
         let on_off = |on: bool| if on { "On" } else { "Off" };
-        let mut logos = div().flex().flex_wrap().gap_2();
+        let mut logos = h_flex().flex_wrap().gap_2();
         for (i, (name, _)) in LOGOS.iter().enumerate() {
-            logos = logos.child(chip(("logo", i), name, logo == i, p).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.change(cx, |d| d.logo = i);
-                },
-            )));
+            let selected = logo == i;
+            let b = Button::new(("logo", i)).label(*name).small();
+            let b = if selected { b.primary() } else { b.outline() };
+            logos = logos.child(b.on_click(cx.listener(move |this, _, _, cx| {
+                this.change(cx, |d| d.logo = i);
+            })));
         }
-        div()
+        v_flex()
             .id("discord-scroll")
-            .flex()
-            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -367,53 +371,50 @@ impl Render for DiscordPage {
             .rounded_xl()
             .bg(rgb(p.surface))
             .child(
-                div()
+                Label::new("Discord presence")
                     .text_size(px(30.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Discord presence"),
+                    .font_weight(FontWeight::BOLD),
             )
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .items_center()
                     .gap_3()
-                    .child("Show on Discord")
-                    .child(
-                        chip("rpc", on_off(enabled), enabled, p).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.change(cx, |d| d.enabled = !d.enabled);
-                            },
-                        )),
-                    ),
+                    .child(Label::new("Show on Discord"))
+                    .child(Button::new("rpc").label(on_off(enabled)).small().on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.change(cx, |d| d.enabled = !d.enabled);
+                        }),
+                    )),
             )
-            .child(self.template_box(true, p, cx))
-            .child(self.template_box(false, p, cx))
+            .child(self.template_box(true, cx))
+            .child(self.template_box(false, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .gap_2()
-                    .child("Logo color")
+                    .child(
+                        Label::new("Logo color")
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD),
+                    )
                     .child(logos),
             )
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .items_center()
                     .gap_3()
-                    .child("\"Get Onyo\" button")
+                    .child(Label::new("\"Get Onyo\" button"))
                     .child(
-                        chip("button", on_off(button), button, p).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        Button::new("button")
+                            .label(on_off(button))
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.change(cx, |d| d.button = !d.button);
-                            },
-                        )),
+                            })),
                     ),
             )
             .child(
-                div()
-                    .text_color(rgb(p.muted_text))
-                    .child("Discord doesn't show you your own button. Friends can see it."),
+                Label::new("Discord doesn't show you your own button. Friends can see it.")
+                    .text_color(rgb(p.muted_text)),
             )
     }
 }

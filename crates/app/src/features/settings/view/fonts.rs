@@ -1,6 +1,5 @@
 use super::*;
 
-/// Embedded font files from assets/fonts so they are always available.
 pub(super) const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../../../../../../assets/fonts/MochiyPopOne-Regular.ttf"),
     include_bytes!("../../../../../../assets/fonts/Monoton-Regular.ttf"),
@@ -11,8 +10,6 @@ pub(super) const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../../../../../../assets/fonts/SedgwickAveDisplay-Regular.ttf"),
 ];
 
-/// Loads the bundled fonts (plus any extra .ttf/.otf in the fonts folder),
-/// once, and returns the new family names.
 pub(super) fn load_fonts(cx: &App) -> &'static [String] {
     static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
