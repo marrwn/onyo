@@ -12,7 +12,7 @@ studyroom-core = { path = "../core" }
 # GPUI Kit re-exports GPUI plus the styled components. Pin the exact version
 # you end up on; GPUI changes quickly.
 gpui-kit = "1"
-directories = "5"
+directories = "6"
 image = "0.25"
 rfd = "0.15"
 anyhow = "1"
