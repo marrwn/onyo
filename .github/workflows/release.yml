@@ -14,7 +14,7 @@ jobs:
       created: ${{ steps.plz.outputs.releases_created }}
       releases: ${{ steps.plz.outputs.releases }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@stable
       - id: plz
@@ -26,7 +26,7 @@ jobs:
     if: needs.release.outputs.created == 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - shell: pwsh
         env:
@@ -49,7 +49,7 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@stable
       - uses: release-plz/action@v0.5
